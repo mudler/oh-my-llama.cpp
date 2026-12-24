@@ -10,6 +10,7 @@
 #include "mmvq.cuh"
 #include "quantize.cuh"
 #include "vecdotq.cuh"
+#include "localai-mmq-few-start.cuh" // LocalAI: few-row MMQ start per GPU (0015)
 
 #include <type_traits>
 
@@ -1717,7 +1718,8 @@ bool ggml_cuda_should_use_mmq_few(const ggml_tensor * src0, const ggml_tensor * 
         return false;
     }
     const bool fp4       = !ids && mmq_few_use_fp4(src0->type, prec_requested, cc);
-    const int  min_ncols = ggml_cuda_mmq_few_min_ncols(src0->type, cc, src0->ne[0], ids != nullptr, fp4);
+    const int  min_ncols = localai_mmq_few_start_min_ncols(src0->type, ids != nullptr, cc, // LocalAI: per-GPU start (0015)
+        ggml_cuda_mmq_few_min_ncols(src0->type, cc, src0->ne[0], ids != nullptr, fp4)); // LocalAI
     // MXFP4: on Blackwell with 4-bit MMQ src1, native W4A4 MMQ is faster than 3 column groups (17-24 columns) of W4A8 few-row MMQ
     const int  max_ncols = (!ids && src0->type == GGML_TYPE_MXFP4 && blackwell_mma_available(cc) &&
             ggml_cuda_mmq_prec_src1_supported(prec_requested) &&
