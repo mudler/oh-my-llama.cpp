@@ -7,6 +7,7 @@
 #include "convert.cuh"
 #include "mmq-config.cuh"
 #include "unary.cuh"
+#include "localai-mmq-stream-k-order.cuh" // LocalAI: switch of the stream-k column tile order (0010)
 
 #include <climits>
 #include <cstdint>
@@ -630,17 +631,10 @@ static __global__ void mul_mat_q(
     constexpr bool native_fp4_available = false;
 #endif // BLACKWELL_MMA_AVAILABLE
 
-#if __CUDA_ARCH__ == GGML_CUDA_CC_GB10
-    constexpr bool jiwz_available = true;
-#else
-    constexpr bool jiwz_available = false;
-#endif // __CUDA_ARCH__ == GGML_CUDA_CC_GB10
-
-    // Skip unused template specializations for faster compilation (the host only uses 4-bit src1 with native FP4
-    // and the JIWZ order on GB10):
+    // Skip unused template specializations for faster compilation (the host only uses 4-bit src1 with native FP4):
+    // LocalAI: the JIWZ order is not limited to GB10 here, the switch of 0010 can enable it on every NVIDIA GPU.
     if (ggml_cuda_mmq_get_config(type, J, fallback, prec_src1).type == GGML_TYPE_COUNT ||
-            (has_fusion && (!fusion_available || (prec_src1 == GGML_PREC_Q4 && !native_fp4_available))) ||
-            (iter_order == MMQ_ITER_ORDER_JIWZ && !jiwz_available)) {
+            (has_fusion && (!fusion_available || (prec_src1 == GGML_PREC_Q4 && !native_fp4_available)))) {
         NO_DEVICE_CODE;
         return;
     }
@@ -972,15 +966,9 @@ static __global__ void mul_mat_q_stream_k_fixup(
         return;
     }
 
-    // Only GB10 with J == 128 selects the tile order at runtime.
-#if __CUDA_ARCH__ == GGML_CUDA_CC_GB10
-    constexpr bool jiwz_available = J == 128;
-#else
-    constexpr bool jiwz_available = false;
-#endif // __CUDA_ARCH__ == GGML_CUDA_CC_GB10
-
+    // LocalAI: the order is chosen at launch (0010), on any NVIDIA GPU where the switch allows it.
     int it, wt, zt, jt;
-    if (jiwz_available && ntizw.z != 0) {
+    if (ntizw.z != 0) {
         mmq_get_tile_indices<MMQ_ITER_ORDER_JIWZ>(fastdiv(kbc0, blocks_per_ne00), ntj, nchannels_y, nsamples_y, ntizw, it, wt, zt, jt);
     } else {
         mmq_get_tile_indices<MMQ_ITER_ORDER_IWZJ>(fastdiv(kbc0, blocks_per_ne00), ntj, nchannels_y, nsamples_y, ntizw, it, wt, zt, jt);
@@ -1144,8 +1132,9 @@ static void launch_mul_mat_q_impl(ggml_backend_cuda_context & ctx, const mmq_arg
 
     // If a block works on several tiles, the column tiles go outermost.
     // Then the blocks that work on the same rows of x run at the same time and share x in L2.
-    // This only helped on GB10. Only the widest tiles get this kernel variant, to limit the compile time.
-    const bool use_jiwz = J == 128 && cc == GGML_CUDA_CC_GB10 && ggml_cuda_highest_compiled_arch(cc) == GGML_CUDA_CC_GB10 &&
+    // Only the widest tiles get this kernel variant, to limit the compile time.
+    // LocalAI: GB10 unless the switch says otherwise (0010).
+    const bool use_jiwz = J == 128 && GGML_CUDA_CC_IS_NVIDIA(cc) && localai_mmq_stream_k_order_enabled(cc) &&
         args.ids_dst == nullptr && ntiles_dst > nblocks_stream_k;
     const mmq_iter_order iter_order = use_jiwz ? MMQ_ITER_ORDER_JIWZ : MMQ_ITER_ORDER_IWZJ;
     const uint3 ntizw_fd = (iter_order == MMQ_ITER_ORDER_JIWZ) ? init_fastdiv_values(nti*ntzw) : make_uint3(0, 0, 0);
