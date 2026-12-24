@@ -630,7 +630,17 @@ struct llama_sampler * common_sampler_get(const struct common_sampler * gsmpl) {
     return gsmpl->chain;
 }
 
-llama_token common_sampler_sample(struct common_sampler * gsmpl, struct llama_context * ctx, int idx, bool grammar_first) {
+bool common_sampler_can_take_id(const common_sampler * gsmpl) {
+    if (!gsmpl || !gsmpl->lfast.argmax || gsmpl->grmr || gsmpl->rbudget) {
+        return false;
+    }
+    const auto & p = gsmpl->params;
+    return p.temp == 0 && p.dynatemp_range == 0 && p.n_probs == 0 && !p.backend_sampling &&
+           p.grammar.empty() && p.grammar_triggers.empty() && p.logit_bias.empty();
+}
+
+llama_token common_sampler_sample(struct common_sampler * gsmpl, struct llama_context * ctx, int idx,
+                                  bool grammar_first, llama_token greedy_id) {
     llama_synchronize(ctx);
 
     // start measuring sampling time after the llama_context synchronization in order to not measure any ongoing async operations
@@ -646,6 +656,11 @@ llama_token common_sampler_sample(struct common_sampler * gsmpl, struct llama_co
     // LocalAI: without a grammar, a greedy chain takes the argmax of the row; a chain that starts with top-k gets the
     // top k only, and the rest of the chain (and the grammar check after it) runs as usual
     gsmpl->lfast.lazy_ctx = nullptr;
+    if (greedy_id != LLAMA_TOKEN_NULL) {
+        GGML_ASSERT(!grammar_first && common_sampler_can_take_id(gsmpl));
+        gsmpl->cur_p = { nullptr, 0, -1, true };
+        return greedy_id;
+    }
     const bool grammar_on = grammar_should_apply(gsmpl);
     if (!grammar_on && gsmpl->lfast.argmax && (id = localai_fast_sample_argmax(gsmpl->lfast, ctx, idx)) != LLAMA_TOKEN_NULL) {
         return id;

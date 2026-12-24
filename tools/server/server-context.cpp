@@ -4985,12 +4985,13 @@ private:
         }
         for (int32_t off = 0; off < batch.size(); off = off_next) {
             const int32_t n_tokens = std::min(n_batch, batch.size() - off);
+            llama_greedy_rows greedy; // never shared between retries, views or requests
             try {
                 scoped_timer t(t_decode, n_decode);
                 // TODO @ngxson : maybe handle n_batch == 1 here instead of inside decode()
 
                 batch.render(off, n_tokens);
-                bool ok = decode(n_batch, off);
+                bool ok = decode(n_batch, off, greedy);
 #ifdef DEBUG_TIMINGS
                 llama_synchronize(ctx_tgt);
 #endif
@@ -5013,7 +5014,7 @@ private:
 
             try {
                 scoped_timer t(t_post_decode, n_post_decode);
-                post_decode(n_tokens, off);
+                post_decode(n_tokens, off, greedy);
             } catch (const std::exception & e) {
                 SRV_ERR("post_decode() failed: %s\n", e.what());
                 abort_all_slots("post_decode() failed: " + std::string(e.what()));
@@ -6422,7 +6423,7 @@ private:
 
     // returns true = success ; false = retry with smaller batch size
     // throw std::runtime_error on fatal error
-    bool decode(int32_t & n_batch, int32_t off) {
+    bool decode(int32_t & n_batch, int32_t off, llama_greedy_rows & greedy) {
         SRV_DBG("n_batch (effective) = %d, off = %d\n", n_batch, off);
 
         metrics_pre_decode();
@@ -6453,11 +6454,48 @@ private:
             has_output |= batch.tokens[i].output;
         }
 
+        // LocalAI: one owner per output. Reject mixed prompt/decode batches and any
+        // request that could consume logits or candidates. Do this before yielding.
+        const int rows = batch.view.size();
+        // An auto-injected, paused n-gram drafter keeps no context. In direct mode
+        // the decode step below skips common_speculative_process entirely.
+        const bool paused = spec && ngram_auto_injected && spec_paused_now && spec_ngram_only &&
+                            ngram_gate::current_mode().direct && !ctx_dft;
+        bool ids_only = (!spec || paused) && rows >= 4 && rows <= 8 && !batch.has_embd();
+        if (ids_only) {
+            unsigned mask = 0;
+            for (const auto & slot : slots) {
+                if (!slot.spec_draft.empty() || !slot.spec_i_batch.empty() ||
+                        !slot.spec_draft_q.empty() || !slot.spec_draft_p.empty()) {
+                    ids_only = false;
+                    break;
+                }
+                const int i = slot.i_batch - off;
+                if (i < 0 || i >= rows) {
+                    continue;
+                }
+                const auto & token = batch.tokens[slot.i_batch];
+                if ((mask & (1u << i)) || token.id_slot != slot.id || token.is_prompt || !token.output ||
+                        token.i_embd >= 0 || token.span || token.attn_scope || slot.ctx_tgt != ctx_tgt ||
+                        slot.state != SLOT_STATE_GENERATING || !slot.task || (slot.can_speculate() && !paused) ||
+                        slot.task->type != SERVER_TASK_TYPE_COMPLETION || slot.task->is_child() ||
+                        slot.task->is_parent() || slot.task->params.n_cmpl != 1 || slot.need_embd() ||
+                        slot.task->params.sampling.n_probs || slot.task->params.sampling.backend_sampling ||
+                        !common_sampler_can_take_id(slot.smpl.get())) {
+                    ids_only = false;
+                    break;
+                }
+                mask |= 1u << i;
+            }
+            ids_only = ids_only && mask == (1u << rows) - 1;
+        }
+
         // yield to the queue, so we can still handle metrics tasks while decoding
         // note: the sync is done here too, so that the wait is also covered by the yield
         int ret = 0;
         queue_tasks.yield_to_queue([&]() {
-            ret = llama_process(ctx_tgt, LLAMA_PROCESS_TYPE_DECODE, batch.view.get());
+            ret = ids_only ? llama_decode_greedy_rows(ctx_tgt, *batch.view.get(), greedy)
+                           : llama_process(ctx_tgt, LLAMA_PROCESS_TYPE_DECODE, batch.view.get());
             if (ret == 0 && has_output) {
                 llama_synchronize(ctx_tgt);
             }
@@ -6578,7 +6616,7 @@ private:
         return true;
     }
 
-    void post_decode(int32_t n_batch_tokens, int32_t off) {
+    void post_decode(int32_t n_batch_tokens, int32_t off, const llama_greedy_rows & greedy) {
         // for checking if a given batch index is inside the current sub-batch
         auto is_inside_view = [&](int32_t idx) {
             return idx >= off && idx < off + n_batch_tokens;
@@ -6686,7 +6724,12 @@ private:
             llama_token id;
             {
                 scoped_timer timer(t_sampl, n_sampl);
-                id = common_sampler_sample(slot.smpl.get(), slot.ctx_tgt, tok_idx);
+                if (greedy.ready) {
+                    GGML_ASSERT(n_batch_tokens == batch.view.size() && n_batch_tokens <= 8 &&
+                                tok_idx >= 0 && tok_idx < n_batch_tokens);
+                }
+                id = common_sampler_sample(slot.smpl.get(), slot.ctx_tgt, tok_idx, false,
+                        greedy.ready ? greedy.ids[tok_idx] : LLAMA_TOKEN_NULL);
             }
 
             slot.i_batch = -1;

@@ -4275,7 +4275,100 @@ static ggml_backend_feature * ggml_backend_cuda_get_features(ggml_backend_reg_t 
     GGML_UNUSED(reg);
 }
 
+#if !defined(GGML_USE_HIP) && !defined(GGML_USE_MUSA)
+namespace localai_greedy {
+struct maximum {
+    unsigned key;
+    int index; // -1 for no unique maximum, -2 if any logit is NaN
+};
+
+static __device__ __forceinline__ maximum merge(maximum a, maximum b) {
+    if (a.index == -2 || b.index == -2) {
+        return {0, -2};
+    }
+    return a.key > b.key ? a : b.key > a.key ? b : maximum{a.key, -1};
+}
+
+static __device__ __forceinline__ maximum warp_max(maximum v) {
+#pragma unroll
+    for (int d = 16; d; d /= 2) {
+        v = merge(v, {__shfl_xor_sync(0xffffffff, v.key, d), __shfl_xor_sync(0xffffffff, v.index, d)});
+    }
+    return v;
+}
+
+constexpr int threads = 256;
+constexpr int tiles = 128;
+constexpr int vocab = 248320;
+
+template<bool final_pass>
+static __global__ void reduce(const float * logits, maximum * partial, int * ids) {
+    __shared__ maximum warps[threads/32];
+    const int row = blockIdx.y;
+    const int tid = threadIdx.x;
+    maximum best = {0, -1};
+    if (final_pass) {
+        if (tid < tiles) {
+            best = partial[row*tiles + tid];
+        }
+    } else {
+        for (int i = blockIdx.x*threads + tid; i < vocab; i += threads*tiles) {
+            // Ordered IEEE bits preserve subnormals under -use_fast_math. Signed zeros compare equal.
+            const unsigned bits = __float_as_uint(logits[row*vocab + i]);
+            const unsigned mag = bits & 0x7fffffffu;
+            const unsigned key = mag == 0 ? 0x80000000u : (bits >> 31 ? ~bits : bits ^ 0x80000000u);
+            best = merge(best, {key, mag > 0x7f800000u ? -2 : i});
+        }
+    }
+    best = warp_max(best);
+    if ((tid & 31) == 0) {
+        warps[tid/32] = best;
+    }
+    __syncthreads();
+    if (tid < 32) {
+        best = warp_max(tid < threads/32 ? warps[tid] : maximum{0, -1});
+        if (tid == 0) {
+            if (final_pass) {
+                // Both infinities, a tied maximum or a NaN require the original CPU sampler.
+                ids[row] = best.key > 0x007fffffu && best.key < 0xff800000u && best.index >= 0 ? best.index : -1;
+            } else {
+                partial[row*tiles + blockIdx.x] = best;
+            }
+        }
+    }
+}
+
+static bool pick(ggml_backend_t backend, const ggml_tensor * t, void * host, int rows) {
+    if (!ggml_backend_is_cuda(backend) || rows < 4 || rows > 8 || t->type != GGML_TYPE_F32 ||
+            t->ne[0] != vocab || t->ne[1] != rows || !ggml_is_matrix(t) || !ggml_is_contiguous(t)) {
+        return false;
+    }
+    auto & ctx = *static_cast<ggml_backend_cuda_context *>(backend->context);
+    const int cc = ggml_cuda_info().devices[ctx.device].cc;
+    if ((cc != GGML_CUDA_CC_AMPERE && cc != GGML_CUDA_CC_BLACKWELL) || !t->buffer ||
+            t->buffer->buft != ggml_backend_cuda_buffer_type(ctx.device)) {
+        return false;
+    }
+    ggml_cuda_set_device(ctx.device);
+    ggml_cuda_pool_alloc<maximum> partial(ctx.pool(), rows*tiles);
+    ggml_cuda_pool_alloc<int> ids(ctx.pool(), rows);
+    auto stream = ctx.stream();
+    const float * logits = static_cast<const float *>(t->data);
+    reduce<false><<<dim3(tiles, rows), threads, 0, stream>>>(logits, partial.get(), ids.get());
+    reduce<true><<<dim3(1, rows), threads, 0, stream>>>(logits, partial.get(), ids.get());
+    CUDA_CHECK(cudaGetLastError());
+    CUDA_CHECK(cudaMemcpyAsync(host, ids.get(), rows*sizeof(int), cudaMemcpyDeviceToHost, stream));
+    return true;
+}
+} // namespace localai_greedy
+#endif
+
 static void * ggml_backend_cuda_reg_get_proc_address(ggml_backend_reg_t reg, const char * name) {
+#if !defined(GGML_USE_HIP) && !defined(GGML_USE_MUSA)
+    if (strcmp(name, "ggml_backend_localai_greedy_rows") == 0) {
+        return (void *) localai_greedy::pick;
+    }
+#endif
     GGML_UNUSED(reg);
     if (strcmp(name, "ggml_backend_comm_init") == 0) {
         return (void *)ggml_backend_cuda_comm_init;

@@ -65,7 +65,11 @@ struct llama_sampler * common_sampler_get(const struct common_sampler * gsmpl);
 // if grammar_first is true, the grammar is applied before the samplers (slower)
 // useful in cases where all the resulting candidates (not just the sampled one) must fit the grammar
 //
-llama_token common_sampler_sample(struct common_sampler * gsmpl, struct llama_context * ctx, int idx, bool grammar_first = false);
+llama_token common_sampler_sample(struct common_sampler * gsmpl, struct llama_context * ctx, int idx,
+                                  bool grammar_first = false, llama_token greedy_id = LLAMA_TOKEN_NULL);
+
+// LocalAI: only a caller that never needs candidates may supply a preselected greedy_id.
+bool common_sampler_can_take_id(const common_sampler * gsmpl);
 
 // generalized version of common_sampler_sample
 //

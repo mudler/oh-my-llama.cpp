@@ -51,6 +51,16 @@ LLAMA_API bool llama_arch_supports_save(llm_arch arch);
 
 LLAMA_API bool llama_uses_kv_rows(const struct llama_context * ctx);
 
+// LocalAI: server-only decode for callers that need only the greedy IDs.
+// If ready, this call yields IDs instead of logits. Otherwise use ordinary sampling.
+// The result is owned by the caller and applies only to this batch.
+struct llama_greedy_rows {
+    bool ready = false;
+    llama_token ids[8] = {};
+};
+
+LLAMA_API int llama_decode_greedy_rows(llama_context * ctx, const llama_batch_ext & batch, llama_greedy_rows & rows);
+
 // Make the layer inputs enabled with llama_set_embeddings_layer_inp() read the input of the layer's attention
 // instead of the layer input. Returns false if the model has no such tap (only hyper-connection models do).
 LLAMA_API bool llama_set_embeddings_layer_inp_attn(struct llama_context * ctx, bool value);

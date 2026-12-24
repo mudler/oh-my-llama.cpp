@@ -2568,7 +2568,12 @@ static bool needs_raw_logits(const llama_ubatch & ubatch, const std::map<llama_s
     return false; // all sequences use backend sampling
 }
 
-int llama_context::decode(const llama_batch_ext & batch_inp) {
+int llama_decode_greedy_rows(llama_context * ctx, const llama_batch_ext & batch, llama_greedy_rows & rows) {
+    rows = {};
+    return ctx->decode(batch, &rows);
+}
+
+int llama_context::decode(const llama_batch_ext & batch_inp, llama_greedy_rows * greedy) {
     if (!memory) {
         LLAMA_LOG_DEBUG("%s: cannot decode batches with this context (calling encode() instead)\n", __func__);
         return encode(batch_inp);
@@ -2881,7 +2886,39 @@ int llama_context::decode(const llama_batch_ext & batch_inp) {
             if (n_outputs) {
                 GGML_ASSERT( n_outputs_prev + n_outputs <= n_outputs_all);
                 GGML_ASSERT((n_outputs_prev + n_outputs)*n_vocab <= (int64_t) logits.size);
-                ggml_backend_tensor_get_async(backend_res, t_logits, logits_out, 0, n_outputs*n_vocab*sizeof(float));
+                // LocalAI: require a single, ordered microbatch of independent text rows.
+                if (greedy && !has_samplers && n_outputs >= 4 && n_outputs <= 8 && n_vocab == 248320 &&
+                        n_outputs_prev == 0 && n_outputs == n_outputs_all && n_outputs == n_tokens_all &&
+                        ubatch.n_seqs_unq == n_tokens_all && !ubatch.embd && !ubatch.embd_state &&
+                        !embd_all && !cparams.embeddings_nextn && !cparams.cb_eval && !cparams.ctx_other &&
+                        cparams.ctx_type == LLAMA_CONTEXT_TYPE_DEFAULT && !cparams.pipeline_parallel &&
+                        model.devices.size() == 1 && model.devices[0].dev == ggml_backend_get_device(backend_res) &&
+                        std::none_of(cparams.embeddings_layer_inp.begin(), cparams.embeddings_layer_inp.end(),
+                                     [](bool on) { return on; })) {
+                    const auto & ids = balloc->get_out_ids();
+                    bool ordered = ids.size() == (size_t) n_outputs;
+                    for (int i = 0; ordered && i < (int) n_outputs; ++i) {
+                        ordered = ids[i] == i && ubatch.n_seq_id[i] == 1;
+                    }
+                    auto * reg = ggml_backend_dev_backend_reg(model.devices[0].dev);
+                    using pick_fn = bool (*)(ggml_backend_t, const ggml_tensor *, void *, int);
+                    auto pick = ordered && reg ? (pick_fn) ggml_backend_reg_get_proc_address(
+                            reg, "ggml_backend_localai_greedy_rows") : nullptr;
+                    if (pick && pick(backend_res, t_logits, logits_out, n_outputs)) {
+                        // Reuse pinned host storage. Resolve the whole batch before the scheduler
+                        // can recycle this tensor. One ambiguous row restores the usual transfer.
+                        ggml_backend_synchronize(backend_res);
+                        memcpy(greedy->ids, logits_out, n_outputs*sizeof(llama_token));
+                        greedy->ready = std::all_of(greedy->ids, greedy->ids + n_outputs,
+                                [n_vocab](llama_token id) { return id >= 0 && id < n_vocab; });
+                    }
+                }
+                if (greedy && greedy->ready) {
+                    // Never expose packed IDs as float logits. output_reserve resets the view.
+                    logits.data = nullptr;
+                } else {
+                    ggml_backend_tensor_get_async(backend_res, t_logits, logits_out, 0, n_outputs*n_vocab*sizeof(float));
+                }
             }
         }
 
