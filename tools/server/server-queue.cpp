@@ -92,12 +92,13 @@ void server_queue::pop_deferred_tasks(int id_slot) {
     std::unique_lock<std::mutex> lock(mutex_tasks);
     QUE_DBG("pop %zu deferred tasks, id_slot = %d\n", queue_tasks_deferred.size(), id_slot);
 
-    const auto it = std::find_if(queue_tasks_deferred.begin(), queue_tasks_deferred.end(), [&](const server_task & task) {
-        return task.id_slot == id_slot;
+    // highest priority first, then the task that asks for this slot, then the oldest (stable)
+    std::stable_sort(queue_tasks_deferred.begin(), queue_tasks_deferred.end(), [&](const server_task & a, const server_task & b) {
+        if (a.priority != b.priority) {
+            return a.priority > b.priority;
+        }
+        return a.id_slot == id_slot && b.id_slot != id_slot;
     });
-    if (it != queue_tasks_deferred.end()) {
-        std::rotate(queue_tasks_deferred.begin(), it, std::next(it));
-    }
 
     queue_tasks.insert(queue_tasks.begin(),
             std::make_move_iterator(queue_tasks_deferred.begin()),
