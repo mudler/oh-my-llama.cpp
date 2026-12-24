@@ -9,6 +9,7 @@
 #include "localai-pdl-stage.cuh"      // 0014
 #include "localai-mmq-few-start.cuh"  // 0015
 #include "localai-mmq-fused-iq.cuh"   // 0092
+#include "localai-fa-q4-0-rows.cuh"   // 0094
 #include "localai-rdna35-q6k.cuh"     // 0040
 #include "localai-rdna35-fa.cuh"      // 0041
 
@@ -142,6 +143,10 @@ const char * ggml_backend_cuda_localai_patch_report(void) {
                 localai_report_switch(out, first, "localai_mmq_fused_iq",
                     !hw ? "not_used" : localai_mmq_fused_iq_enabled() ? "on" : "off");
             }
+
+            // 0094: NVIDIA only (measured there); on unless switched off.
+            localai_report_switch(out, first, "localai_fa_q4_0_rows",
+                !GGML_CUDA_CC_IS_NVIDIA(cc) ? "not_used" : localai_fa_q4_0_rows_enabled() ? "on" : "off");
 
             // 0040 and 0041: RDNA3.5 only, the same test as their hooks in mmq.cu and fattn.cu.
             {
