@@ -2784,6 +2784,7 @@ common_params_context common_params_parser_init(common_params & params, llama_ex
         "- mmap+mlock: mmap + force system to keep model in RAM rather than swapping or compressing\n"
         "- dio: use DirectIO if available\n",
         [](common_params & params, const std::string & value) {
+            params.localai_placement_explicit = true;
             /**/ if (value == "auto")       { params.load_mode = LLAMA_LOAD_MODE_AUTO;       }
             else if (value == "none")       { params.load_mode = LLAMA_LOAD_MODE_NONE;       }
             else if (value == "mmap")       { params.load_mode = LLAMA_LOAD_MODE_MMAP;       }
@@ -2859,6 +2860,7 @@ common_params_context common_params_parser_init(common_params & params, llama_ex
             if (value < 0) {
                 throw std::invalid_argument("invalid value");
             }
+            params.localai_placement_explicit = true;
             llm_add_n_cpu_ffn_overrides(value, LLM_FFN_EXPS_REGEX, params.tensor_buft_overrides);
         }
     ).set_env("LLAMA_ARG_N_CPU_MOE"));
@@ -2869,6 +2871,7 @@ common_params_context common_params_parser_init(common_params & params, llama_ex
             if (value < 0) {
                 throw std::invalid_argument("invalid value");
             }
+            params.localai_placement_explicit = true;
             params.moe_cache_size = (size_t) value*1024*1024;
         }
     ).set_env("LLAMA_ARG_MOE_CACHE_MIB"));
@@ -2879,6 +2882,7 @@ common_params_context common_params_parser_init(common_params & params, llama_ex
             if (value < 0) {
                 throw std::invalid_argument("invalid value");
             }
+            params.localai_placement_explicit = true;
             params.moe_cache_host_size = (size_t) value*1024*1024;
         }
     ).set_env("LLAMA_ARG_MOE_CACHE_HOST_MIB"));
@@ -2890,6 +2894,7 @@ common_params_context common_params_parser_init(common_params & params, llama_ex
             if (share < 0.0f || share > 1.0f) {
                 throw std::invalid_argument("invalid value");
             }
+            params.localai_placement_explicit = true;
             params.moe_cache_cpu_share = share;
             params.moe_cache_fit_keep.cpu_share = true;
         }
@@ -2909,6 +2914,7 @@ common_params_context common_params_parser_init(common_params & params, llama_ex
             if (value < 0) {
                 throw std::invalid_argument("invalid value");
             }
+            params.localai_placement_explicit = true;
             llm_add_n_cpu_ffn_overrides(value, LLM_FFN_DENSE_REGEX, params.tensor_buft_overrides);
         }
     ).set_env("LLAMA_ARG_N_CPU_FFN"));
@@ -2917,6 +2923,7 @@ common_params_context common_params_parser_init(common_params & params, llama_ex
         {"-ngl", "--gpu-layers", "--n-gpu-layers"}, "N",
         string_format("max. number of layers to store in VRAM, either an exact number, 'auto', or 'all' (default: %s)", params.n_gpu_layers == -1 ? "auto" : "all"),
         [](common_params & params, const std::string & value) {
+            params.localai_placement_explicit = true;
             if (value == "auto") {
                 params.n_gpu_layers = -1;
             } else if (value == "all") {
@@ -2939,6 +2946,7 @@ common_params_context common_params_parser_init(common_params & params, llama_ex
         "- row: split weight across GPUs by rows (parallelized)\n"
         "- tensor: split weights and KV across GPUs (parallelized, EXPERIMENTAL)",
         [](common_params & params, const std::string & value) {
+            params.localai_placement_explicit = true;
             if (value == "none") {
                 params.split_mode = LLAMA_SPLIT_MODE_NONE;
             } else if (value == "layer") {
@@ -2959,6 +2967,7 @@ common_params_context common_params_parser_init(common_params & params, llama_ex
         {"-ts", "--tensor-split"}, "N0,N1,N2,...",
         "fraction of the model to offload to each GPU, comma-separated list of proportions, e.g. 3,1",
         [](common_params & params, const std::string & value) {
+            params.localai_placement_explicit = true;
             std::string arg_next = value;
 
             // split string by , and /

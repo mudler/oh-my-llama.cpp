@@ -1763,6 +1763,11 @@ void common_fit_apply(common_params & params, llama_model_params & mparams, llam
         /*.shares_compute =*/ params.speculative.draft.ctx_paired,
     };
 
+    // The fit can replace these buffers with its own placement.
+    if ((mparams.tensor_buft_overrides && mparams.tensor_buft_overrides->pattern) ||
+        std::any_of(std::begin(params.tensor_split), std::end(params.tensor_split), [](float v) { return v != 0; })) {
+        params.localai_placement_explicit = true;
+    }
     localai_fit_report_begin(params.localai_fit, mparams, cparams); // LocalAI: record the fit
     const int stream_mode = localai_resolve_fit_stream(params);
     if (localai_try_engram(params, mparams, cparams, stream_mode)) { // LocalAI: patches/0086
