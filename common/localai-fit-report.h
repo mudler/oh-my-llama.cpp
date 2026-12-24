@@ -35,6 +35,10 @@ struct localai_fit_report {
     bool        streaming        = false; // the host weights are read from the mapped file on demand
     std::vector<std::string> reasons;     // why fit_stream changed what it changed
     std::string refusal;                  // fit_stream off: why the load was refused (host weights do not fit in RAM)
+
+    // MoE streaming tiers (patches/0083, common/localai-moe-stream-fit.cpp)
+    int64_t     moe_cache_host_mib = 0;   // host tier of the MoE cache: routed experts read from the model file, 0 = off
+    int32_t     n_ubatch           = 0;   // prompt ubatch set for streaming, 0 = unchanged
 };
 
 // The reason of the last fit that gave up on this thread. fit.cpp sets it where

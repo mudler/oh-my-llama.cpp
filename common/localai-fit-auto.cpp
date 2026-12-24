@@ -1,6 +1,7 @@
 // LocalAI: fit_stream, the part of the memory fit that looks at host memory
 // (patches/0061). See localai-fit-auto.h.
 #include "localai-fit-auto.h"
+#include "localai-moe-stream-fit.h" // LocalAI: MoE streaming tiers (patches/0083)
 
 #include "common.h"
 #include "fit.h"
@@ -51,8 +52,8 @@ static const char * localai_fit_stream_name(int mode) {
 // weights in plain memory that the mapping cannot back. A disk-backed host MoE
 // cache (upstream #33248) keeps the experts out of the host buffers and uploads
 // faster from pinned memory: when it is on, return false here.
-static bool localai_fit_stream_plain_mmap_path(const common_params & /*params*/) {
-    return true;
+static bool localai_fit_stream_plain_mmap_path(const llama_model_params & mparams) {
+    return mparams.moe_cache_host_size == 0; // LocalAI: the host tier is on (patches/0083)
 }
 
 // Size the MoE cache from the GPU memory the fit left free. Turned off if it
@@ -105,6 +106,9 @@ static int64_t localai_read_stat(const std::string & path, const char * key) {
 // cache of a cgroup counts as free, as it does in MemAvailable.
 static int64_t localai_ram_available() {
     int64_t avail = localai_read_meminfo_available();
+    if (avail < 0) {
+        avail = localai_moe_stream_ram_available_os(); // LocalAI: macOS (patches/0083)
+    }
 
     // LLAMA_LOCALAI_RAM_MIB caps the RAM that fit_stream counts on, in MiB (a RAM budget for the
     // model, and a way to test the modes on a host with plenty of RAM)
@@ -187,6 +191,7 @@ static bool localai_has_gpu(const llama_model_params & mparams) {
 void localai_fit_auto_apply(common_params & params, llama_model_params & mparams, llama_context_params & cparams) {
     auto & r = params.localai_fit;
     localai_stream_set_active(false);
+    localai_moe_stream_fit_reset(); // LocalAI: patches/0083
 
     // the field wins; unset (-1), the environment variable gives the default, then auto
     int mode = params.localai_fit_stream;
@@ -230,7 +235,7 @@ void localai_fit_auto_apply(common_params & params, llama_model_params & mparams
     const uint32_t n_layers = localai_gguf_layers(paths[0]);
     const bool all_on_gpu = localai_has_gpu(mparams) && !host_override &&
         (mparams.n_gpu_layers < 0 || (n_layers > 0 && uint32_t(mparams.n_gpu_layers) >= n_layers));
-    if (all_on_gpu && mode != LOCALAI_FIT_STREAM_ON) {
+    if (all_on_gpu && mode != LOCALAI_FIT_STREAM_ON && !localai_moe_stream_check_igpu(params, mparams)) { // LocalAI: patches/0083
         return; // nothing of note in host memory: upstream's fit is enough
     }
 
@@ -375,7 +380,8 @@ void localai_fit_auto_apply(common_params & params, llama_model_params & mparams
                 record();
                 return;
         }
-        if (localai_fit_stream_plain_mmap_path(params)) {
+        localai_moe_stream_fit(params, mparams, cparams, avail, log_level, r); // LocalAI: MoE streaming tiers (patches/0083)
+        if (localai_fit_stream_plain_mmap_path(mparams)) {
             mparams.use_extra_bufts = false;
             mparams.no_host         = true;
         }
@@ -386,7 +392,8 @@ void localai_fit_auto_apply(common_params & params, llama_model_params & mparams
         setenv("LLAMA_LOCALAI_EXPERT_READAHEAD", "1", 0); // ggml-cpu reads the selected experts ahead; an explicit 0 wins
 #endif
         r.streaming = true;
-        r.reasons.push_back(why + ": streaming the host weights from the mapped file (mmap, no repack, no host buffer)");
+        r.reasons.push_back(why + (mparams.moe_cache_host_size > 0 ? ": streaming the experts from the model file (MoE cache tiers)" : // LocalAI: patches/0083
+            ": streaming the host weights from the mapped file (mmap, no repack, no host buffer)"));
         LOG_WRN("%s: %s: streaming the host weights from the mapped file\n", __func__, why.c_str());
     }
     record();

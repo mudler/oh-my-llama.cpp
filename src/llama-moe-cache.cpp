@@ -6,6 +6,7 @@
 #include "llama-memory.h"
 #include "llama-mmap.h"
 #include "llama-model.h"
+#include "localai-moe-stream.h" // LocalAI: patches/0083
 
 #include "ggml.h"
 #include "ggml-cpp.h"
@@ -1415,7 +1416,7 @@ struct llama_moe_cache::impl {
                 auto & d = devices.emplace_back();
                 d.backend   = backends[i];
                 d.buft      = bufts[i];
-                d.host_buft = model.no_host() ? nullptr : ggml_backend_dev_host_buffer_type(ggml_backend_get_device(backends[i]));
+                d.host_buft = model.no_host() && !localai_moe_stream_pinned_host_tier() ? nullptr : ggml_backend_dev_host_buffer_type(ggml_backend_get_device(backends[i])); // LocalAI: patches/0083
                 if (d.host_buft == nullptr) {
                     d.host_buft = ggml_backend_cpu_buffer_type();
                 }

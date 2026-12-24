@@ -29,6 +29,12 @@ struct llama_model;
 // upstream code, here and in fit_stream (common/localai-moe-stream-fit.cpp).
 LLAMA_API bool localai_moe_stream_enabled(void);
 
+// Set by fit_stream when it streams the host weights from the mapped file
+// (no host buffer) with the host tier of the MoE cache on: the host tier stays
+// in pinned memory although the model has no_host set.
+LLAMA_API void localai_moe_stream_set_pinned_host_tier(bool on);
+bool localai_moe_stream_pinned_host_tier(void);
+
 // Called by the scheduler copy callback for a range [offset, offset + size)
 // of dst, the device copy of src. Returns true when the engine takes the
 // upload (src is a file-backed expert tensor and the engine is on); the

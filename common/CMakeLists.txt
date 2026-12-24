@@ -72,6 +72,7 @@ add_library(${TARGET}
     chat.h
     common.cpp
     localai-fit-auto.cpp # LocalAI: fit_stream (patches/0061)
+    localai-moe-stream-fit.cpp # LocalAI: MoE streaming tiers (patches/0083)
     common.h
     console.cpp
     console.h

@@ -386,6 +386,16 @@ bool localai_moe_stream_enabled(void) {
     return cfg().enabled;
 }
 
+static std::atomic<bool> g_pinned_host_tier{ false };
+
+void localai_moe_stream_set_pinned_host_tier(bool on) {
+    g_pinned_host_tier.store(on);
+}
+
+bool localai_moe_stream_pinned_host_tier(void) {
+    return g_pinned_host_tier.load() && cfg().enabled;
+}
+
 bool localai_moe_stream_defer(const llama_model & model, ggml_backend_t backend, const ggml_tensor * src, ggml_tensor * dst, size_t offset, size_t size) {
     if (!cfg().enabled || size == 0) {
         return false;
