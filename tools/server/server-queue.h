@@ -1,5 +1,7 @@
 #pragma once
 
+#include "serving_policy.h" // LocalAI paged serving
+
 #include "server-task.h"
 
 #include <condition_variable>
@@ -24,6 +26,11 @@ private:
     // queues
     std::deque<server_task> queue_tasks;
     std::deque<server_task> queue_tasks_deferred;
+public:
+    // LocalAI paged serving: order the deferred queue by serving_policy::goes_before
+    bool                          order_enabled = false;
+    serving_policy::order_params  order;
+private:
     // tasks declined while yielding, put back in queue_tasks once the yield is done
     // note: kept as a member so that cleanup_pending_task() can also reach them
     std::deque<server_task> queue_tasks_unhandled;

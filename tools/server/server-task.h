@@ -197,6 +197,10 @@ struct server_task {
     // higher value is served first when picking from the deferred queue
     int priority  = 0;
 
+    // LocalAI paged serving: when the task was deferred, and its uncached prompt tokens (-1: unknown)
+    int64_t t_queued_us     = 0;
+    int64_t n_uncached_hint = -1;
+
     // used by parallel sampling (multiple completions from same prompt)
     int id_parent  = -1;
     // temporary store of child tasks for scheduling

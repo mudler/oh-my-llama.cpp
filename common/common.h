@@ -694,6 +694,9 @@ struct common_params {
     int32_t prefill_long        = 0;     // LocalAI: the prefill budget applies to prompts longer than this, 0 = to every prompt
     bool    paged_attach        = false; // LocalAI: start a prompt from another slot's prefix cells (paged serving)
     int32_t spec_max_streams    = 0;     // LocalAI: pause speculative drafting above this many decoding streams, 0 = never
+    bool    paged_order         = false; // LocalAI: order waiting requests by class, cache hit and arrival (paged serving)
+    int32_t prefill_cap         = 0;     // LocalAI: prompt tokens one request may add per step while others read prompts, 0 = off
+    bool    paged_lazy_save     = false; // LocalAI: keep idle slots' cells until the pool needs them (paged serving)
     int32_t checkpoint_min_step = 8192;  // minimum spacing between context checkpoints
     int32_t cache_ram_mib       = 8192;  // -1 = no limit, 0 - disable, 1 = 1 MiB, etc.
     bool    cache_ram_explicit  = false; // set by --cache-ram, decision models disable the cache otherwise

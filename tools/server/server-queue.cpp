@@ -77,6 +77,11 @@ int server_queue::post(std::vector<server_task> && tasks, bool front) {
 void server_queue::defer(server_task && task) {
     std::unique_lock<std::mutex> lock(mutex_tasks);
     QUE_DBG("defer task, id = %d\n", task.id);
+    // keep the first stamp: pop_deferred_tasks() sends every waiting task through here again,
+    // and a new stamp each time would stop the aging and the longest-wait rule
+    if (task.t_queued_us == 0) {
+        task.t_queued_us = ggml_time_us();
+    }
     queue_tasks_deferred.push_back(std::move(task));
     time_last_task = ggml_time_ms();
     condition_tasks.notify_one();
@@ -92,13 +97,29 @@ void server_queue::pop_deferred_tasks(int id_slot) {
     std::unique_lock<std::mutex> lock(mutex_tasks);
     QUE_DBG("pop %zu deferred tasks, id_slot = %d\n", queue_tasks_deferred.size(), id_slot);
 
-    // highest priority first, then the task that asks for this slot, then the oldest (stable)
-    std::stable_sort(queue_tasks_deferred.begin(), queue_tasks_deferred.end(), [&](const server_task & a, const server_task & b) {
-        if (a.priority != b.priority) {
-            return a.priority > b.priority;
-        }
-        return a.id_slot == id_slot && b.id_slot != id_slot;
-    });
+    if (order_enabled) {
+        // LocalAI paged serving: class with aging, then fewest uncached tokens, then arrival
+        const int64_t now = ggml_time_us();
+        auto key = [&](const server_task & t) {
+            serving_policy::wait_key k;
+            k.klass      = t.priority;
+            k.id         = t.id;
+            k.t_wait_us  = now - t.t_queued_us;
+            k.n_uncached = t.n_uncached_hint >= 0 ? t.n_uncached_hint : t.n_tokens();
+            return k;
+        };
+        std::stable_sort(queue_tasks_deferred.begin(), queue_tasks_deferred.end(), [&](const server_task & a, const server_task & b) {
+            return serving_policy::goes_before(key(a), key(b), order);
+        });
+    } else {
+        // highest priority first, then the task that asks for this slot, then the oldest (stable)
+        std::stable_sort(queue_tasks_deferred.begin(), queue_tasks_deferred.end(), [&](const server_task & a, const server_task & b) {
+            if (a.priority != b.priority) {
+                return a.priority > b.priority;
+            }
+            return a.id_slot == id_slot && b.id_slot != id_slot;
+        });
+    }
 
     queue_tasks.insert(queue_tasks.begin(),
             std::make_move_iterator(queue_tasks_deferred.begin()),
