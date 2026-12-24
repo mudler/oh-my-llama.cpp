@@ -389,7 +389,7 @@ bool ggml_cuda_mul_mat_q(
 
         J_best = ggml_cuda_mmq_get_J_best(src0->type, ncols_opt, fallback, cc, smpbo, prec_src1, &nthreads_best);
         if (ids) { // LocalAI 0121: wider tiles for the hot experts of a skewed routing
-            const int j_moe = localai_moe_groups_tile(cc, ne12);
+            const int j_moe = localai_moe_groups_tile(cc, src0->type, ne12);
             if (j_moe > 0) {
                 const ggml_cuda_mmq_config config = ggml_cuda_mmq_get_config(src0->type, j_moe, fallback, cc, prec_src1);
                 if (config.type != GGML_TYPE_COUNT && mmq_get_nbytes_shared(config, cc) <= smpbo) {

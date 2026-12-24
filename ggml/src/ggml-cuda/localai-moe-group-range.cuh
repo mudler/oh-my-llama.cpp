@@ -10,7 +10,7 @@
 // experts above 96 tokens. With the switch on:
 //   - few-row MMQ takes MUL_MAT_ID up to 64 tokens instead of 24 (its id quantizer takes up to 128 tokens);
 //   - full MMQ for MUL_MAT_ID from 24 tokens (the types few-row MMQ does not take, and more than 64 tokens)
-//     uses a tile of 16 columns instead of 8.
+//     uses a tile of 16 columns instead of 8, except for NVFP4, which keeps the upstream tile (0152).
 // The tile width does not change any result. Few-row MMQ and full MMQ round differently, so the output of a matmul
 // with 25 to 64 tokens changes in the last bits (as for 9 to 24 tokens, which upstream already sends to few-row MMQ).
 //
@@ -45,6 +45,8 @@ static int localai_moe_groups_few_max_tokens(const int cc, const int upstream_ma
 }
 
 // Host: the tile width of full MMQ for a MUL_MAT_ID with n_tokens tokens, 0 = keep the width chosen upstream.
-static int localai_moe_groups_tile(const int cc, const int64_t n_tokens) {
-    return localai_moe_groups_enabled(cc) && n_tokens >= 24 && n_tokens <= 128 ? 16 : 0;
+// NVFP4 keeps the upstream tile: with real routing a 16 column tile cost 12% to 15% of the decode speed of
+// Qwen4-35B-A3B NVFP4 with 8 streams of MTP drafting (24 to 40 tokens a step) on Thor.
+static int localai_moe_groups_tile(const int cc, const ggml_type type, const int64_t n_tokens) {
+    return localai_moe_groups_enabled(cc) && type != GGML_TYPE_NVFP4 && n_tokens >= 24 && n_tokens <= 128 ? 16 : 0;
 }
