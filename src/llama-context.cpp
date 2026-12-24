@@ -14,6 +14,7 @@
 #include "localai-hugepages.h" // LocalAI: 0145
 #include "llama-ext.h"
 #include "llama-sampler.h"
+#include "hostprof.h" // LocalAI: host stage counters (LLAMA_LOCALAI_HOSTPROF)
 #include "llama.h"
 
 #include <algorithm>
@@ -2184,10 +2185,16 @@ bool llama_context::set_adapter_cvec(
 }
 
 llm_graph_result * llama_context::process_ubatch(const llama_ubatch & ubatch, llm_graph_type gtype, llama_memory_context_i * mctx, ggml_status & ret) {
+    if (ctxprof::on()) {
+        ctxprof::mark(ctxprof::CT_PREP); // LocalAI: hostprof
+    }
     if (mctx && !mctx->apply()) {
         LLAMA_LOG_ERROR("%s: failed to apply memory context\n", __func__);
         ret = GGML_STATUS_FAILED;
         return nullptr;
+    }
+    if (ctxprof::on()) {
+        ctxprof::mark(ctxprof::CT_APPLY); // LocalAI: hostprof
     }
 
     auto & arena = get_gf_res_prev(graph_params(nullptr, ubatch, mctx, gtype, nullptr));
@@ -2234,6 +2241,9 @@ llm_graph_result * llama_context::process_ubatch(const llama_ubatch & ubatch, ll
 
         n_reused++;
     } else {
+        if (ctxprof::on()) {
+            ctxprof::rebuilt(); // LocalAI: hostprof
+        }
         arena.allocated = false;
         if (on_main) {
             gf_res_prev_active = nullptr;
@@ -2277,6 +2287,10 @@ llm_graph_result * llama_context::process_ubatch(const llama_ubatch & ubatch, ll
         }
     }
 
+    if (ctxprof::on()) {
+        ctxprof::mark(ctxprof::CT_GRAPH); // LocalAI: hostprof
+    }
+
     // set the input data for the input tensors
     {
         //const auto t_start_us = ggml_time_us();
@@ -2291,7 +2305,14 @@ llm_graph_result * llama_context::process_ubatch(const llama_ubatch & ubatch, ll
         //LLAMA_LOG_INFO("graph set inputs time: %.3f ms\n", (ggml_time_us() - t_start_us)/1000.0);
     }
 
+    if (ctxprof::on()) {
+        ctxprof::mark(ctxprof::CT_INPUTS); // LocalAI: hostprof
+    }
+
     const auto status = graph_compute(res->get_gf(), ubatch.n_tokens > 1, sched_ub);
+    if (ctxprof::on()) {
+        ctxprof::mark(ctxprof::CT_COMPUTE); // LocalAI: hostprof
+    }
     if (status != GGML_STATUS_SUCCESS) {
         LLAMA_LOG_ERROR("%s: failed to compute graph, compute status: %d\n", __func__, status);
         ret = status;
@@ -2604,6 +2625,10 @@ int llama_decode_greedy_rows(llama_context * ctx, const llama_batch_ext & batch,
 }
 
 int llama_context::decode(const llama_batch_ext & batch_inp, llama_greedy_rows * greedy) {
+    if (ctxprof::on()) {
+        ctxprof::set_rows((int) batch_inp.tokens.size()); // LocalAI: hostprof
+        ctxprof::begin();
+    }
     if (!memory) {
         LLAMA_LOG_DEBUG("%s: cannot decode batches with this context (calling encode() instead)\n", __func__);
         return encode(batch_inp);
@@ -3057,6 +3082,9 @@ int llama_context::decode(const llama_batch_ext & batch_inp, llama_greedy_rows *
 
         n_outputs_prev += n_outputs;
         n_tokens_prev  += ubatch.n_tokens;
+        if (ctxprof::on()) {
+            ctxprof::mark(ctxprof::CT_TAIL); // LocalAI: hostprof
+        }
     } while (mctx->next());
 
     if (layer_inp_dev && ev_layer_inp_written) {
@@ -3135,6 +3163,10 @@ int llama_context::decode(const llama_batch_ext & batch_inp, llama_greedy_rows *
 
     // wait for the computation to finish (automatically done when obtaining the model output)
     //synchronize();
+
+    if (ctxprof::on()) {
+        ctxprof::end(); // LocalAI: hostprof
+    }
 
     return 0;
 }

@@ -3,6 +3,7 @@
 #include "serving_policy.h" // LocalAI paged serving, see backend/cpp/llama-cpp/PATCHES.md in LocalAI
 #include "draft_policy.h" // LocalAI: adaptive draft length (spec_adaptive)
 #include "ngram_gate.h"   // LocalAI: n-gram drafting by default, with a self-off rule (ngram_auto)
+#include "hostprof.h"    // LocalAI: host stage counters (LLAMA_LOCALAI_HOSTPROF)
 #include "draft_vocab_policy.h" // LocalAI: draft vocabulary trim guard (spec_vocab_trim auto)
 #include <atomic>
 #include <cstdlib>
@@ -3198,6 +3199,7 @@ private:
     }
 
     bool process_token(completion_token_output & result, server_slot & slot) {
+        hostprof::scope hp_token(hostprof::ST_TOKEN); // LocalAI: hostprof
         // remember which tokens were sampled - used for repetition penalties during sampling
         const std::string token_str = result.text_to_send;
         slot.sampled = result.tok;
@@ -3413,6 +3415,7 @@ private:
     }
 
     void send_partial_response(server_slot & slot, const completion_token_output & tkn, bool is_progress, bool is_begin = false) {
+        hostprof::scope hp_send(hostprof::ST_SEND); // LocalAI: hostprof
         auto res = std::make_unique<server_task_result_cmpl_partial>();
 
         res->id    = slot.task->id;
@@ -4956,6 +4959,7 @@ private:
 
         try {
             scoped_timer t(t_pre_decode, n_pre_decode);
+            hostprof::scope hp_pre(hostprof::ST_PRE); // LocalAI: hostprof
             pre_decode();
             // LocalAI: nothing to decode while a disk prompt is read, do not spin
             if (batch.size() == 0) {
@@ -5049,6 +5053,7 @@ private:
 
             try {
                 scoped_timer t(t_post_decode, n_post_decode);
+                hostprof::scope hp_post(hostprof::ST_POST); // LocalAI: hostprof
                 post_decode(n_tokens, off, greedy);
             } catch (const std::exception & e) {
                 SRV_ERR("post_decode() failed: %s\n", e.what());
@@ -6593,14 +6598,56 @@ private:
             ids_only = ids_only && mask == (1u << rows) - 1;
         }
 
+        // LocalAI: hostprof, the reason a plain step did not take the device token IDs, and whether a slot samples on the backend
+        bool hp_bs = false;
+        if (hostprof::on()) {
+            for (const auto & slot : slots) {
+                hp_bs |= slot.state == SLOT_STATE_GENERATING && slot.task && slot.task->params.sampling.backend_sampling;
+            }
+            if (!ids_only) {
+                int why = 7;
+                if (spec && !paused) {
+                    why = 1;
+                } else if (rows < llama_greedy_rows_min() || rows > 8) {
+                    why = 2;
+                } else if (batch.has_embd()) {
+                    why = 3;
+                } else if (hp_bs) {
+                    why = 6;
+                } else {
+                    for (const auto & slot : slots) {
+                        if (slot.state == SLOT_STATE_GENERATING && slot.task && !common_sampler_can_take_id(slot.smpl.get())) {
+                            why = 5;
+                            break;
+                        }
+                    }
+                    if (why == 7) {
+                        why = 4;
+                    }
+                }
+                hostprof::reject(why);
+            }
+        }
+
         // yield to the queue, so we can still handle metrics tasks while decoding
         // note: the sync is done here too, so that the wait is also covered by the yield
         int ret = 0;
+        const bool hp_on = hostprof::on(); // LocalAI: hostprof
         queue_tasks.yield_to_queue([&]() {
+            if (hp_on) {
+                hostprof::launch_begin(rows, ids_only, hp_bs);
+            }
             ret = ids_only ? llama_decode_greedy_rows(ctx_tgt, *batch.view.get(), greedy)
                            : llama_process(ctx_tgt, LLAMA_PROCESS_TYPE_DECODE, batch.view.get());
+            if (hp_on) {
+                hostprof::launch_end();
+            }
             if (ret == 0 && has_output) {
+                const int64_t hp_t0 = hostprof::now();
                 llama_synchronize(ctx_tgt);
+                if (hp_on) {
+                    hostprof::wait_end(hp_t0);
+                }
             }
         });
 
@@ -6827,6 +6874,7 @@ private:
             llama_token id;
             {
                 scoped_timer timer(t_sampl, n_sampl);
+                hostprof::scope hp_sample(hostprof::ST_SAMPLE); // LocalAI: hostprof
                 if (greedy.ready) {
                     GGML_ASSERT(n_batch_tokens == batch.view.size() && n_batch_tokens <= 8 &&
                                 tok_idx >= 0 && tok_idx < n_batch_tokens);
@@ -6837,6 +6885,7 @@ private:
 
             slot.i_batch = -1;
 
+            const int64_t hp_t_accept = hostprof::now(); // LocalAI: hostprof
             common_sampler_accept(slot.smpl.get(), id, true);
 
             // here we have synchronized the llama_context (due to the sampling above), so we can do time measurement
@@ -6860,6 +6909,7 @@ private:
             if (slot.task->params.sampling.n_probs > 0) {
                 populate_token_probs(slot, result, slot.task->params.post_sampling_probs, params_base.special, tok_idx);
             }
+            hostprof::add(hostprof::ST_ACCEPT, hp_t_accept); // LocalAI: hostprof
 
             if (!process_token(result, slot)) {
                 // release slot because of stop condition
