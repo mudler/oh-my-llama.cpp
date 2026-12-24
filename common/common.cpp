@@ -1731,6 +1731,7 @@ void common_moe_cache_fit(common_params & params) {
 }
 
 void common_fit_apply(common_params & params, llama_model_params & mparams, llama_context_params & cparams) {
+    params.localai_fit = localai_fit_report{}; // LocalAI: no record unless the fit runs
     if (!params.fit_params) {
         return;
     }
@@ -1760,13 +1761,15 @@ void common_fit_apply(common_params & params, llama_model_params & mparams, llam
         /*.shares_compute =*/ params.speculative.draft.ctx_paired,
     };
 
-    common_fit_params(params.model.get_paths(), &mparams, &cparams,
+    localai_fit_report_begin(params.localai_fit, mparams, cparams); // LocalAI: record the fit
+    const int localai_fit_status = common_fit_params(params.model.get_paths(), &mparams, &cparams, // LocalAI: keep the status
         params.tensor_split,
         params.tensor_buft_overrides.data(),
         params.fit_params_target.data(),
         params.fit_params_min_ctx,
         has_draft || spec_mtp ? &extra : nullptr,
         params.verbosity >= LOG_LEVEL_DEBUG ? GGML_LOG_LEVEL_DEBUG : GGML_LOG_LEVEL_ERROR);
+    localai_fit_report_end(params.localai_fit, localai_fit_status, mparams, cparams, params.tensor_split, params.tensor_buft_overrides.data()); // LocalAI: record the fit
 }
 
 common_init_result::common_init_result(common_params & params, bool model_only) :
@@ -1894,6 +1897,7 @@ common_init_result::common_init_result(common_params & params, bool model_only) 
     }
 
     pimpl->context.reset(lctx);
+    params.localai_fit.n_ctx_loaded = llama_n_ctx(lctx); // LocalAI: the context that was created (patches/0060)
 
     set_process_priority(params.cpuparams.priority);
 

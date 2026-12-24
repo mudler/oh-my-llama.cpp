@@ -1524,6 +1524,7 @@ private:
         }
 
         llama_init = common_init_from_params(params_base);
+        params.localai_fit = params_base.localai_fit; // LocalAI: the fit record for the caller (patches/0060)
 
         model_tgt = llama_init->model();
         ctx_tgt   = llama_init->context();
