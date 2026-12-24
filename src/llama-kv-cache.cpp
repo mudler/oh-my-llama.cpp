@@ -4,6 +4,7 @@
 #include "llama-io.h"
 #include "llama-model.h"
 #include "llama-context.h"
+#include "hostprof.h" // LocalAI: host stage counters (LLAMA_LOCALAI_HOSTPROF)
 
 #include <algorithm>
 #include <cassert>
@@ -3330,6 +3331,7 @@ bool llama_kv_cache_context::apply() {
     }
 
     kv->apply_ubatch(sinfos[i_cur], ubatches[i_cur]);
+    ctxprof::lap(ctxprof::SB_KV_APPLY); // LocalAI: hostprof
     n_kv      = kv->get_n_kv(sinfos[i_cur]);
     n_kv_rows = kv->get_n_kv_rows(ubatches[i_cur]);
 

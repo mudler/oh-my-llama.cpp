@@ -2215,6 +2215,7 @@ llm_graph_result * llama_context::process_ubatch(const llama_ubatch & ubatch, ll
     }
     if (ctxprof::on()) {
         ctxprof::mark(ctxprof::CT_APPLY); // LocalAI: hostprof
+        ctxprof::lap(-1);
     }
 
     auto & arena = get_gf_res_prev(graph_params(nullptr, ubatch, mctx, gtype, nullptr));
@@ -2256,10 +2257,12 @@ llm_graph_result * llama_context::process_ubatch(const llama_ubatch & ubatch, ll
     const bool allocated = arena.allocated && arena.on_main == on_main && (!on_main || gf_res_prev_active == res) &&
         ggml_backend_sched_can_reuse(sched_ub);
 
+    ctxprof::lap(ctxprof::SB_ARENA); // LocalAI: hostprof
     if (!graph_reuse_disable && allocated && res->can_reuse(gparams)) {
         //LLAMA_LOG_DEBUG("%s: reusing previous graph\n", __func__);
 
         n_reused++;
+        ctxprof::lap(ctxprof::SB_REUSE); // LocalAI: hostprof
     } else {
         if (ctxprof::on()) {
             ctxprof::rebuilt(); // LocalAI: hostprof
@@ -2305,6 +2308,7 @@ llm_graph_result * llama_context::process_ubatch(const llama_ubatch & ubatch, ll
         if (on_main) {
             gf_res_prev_active = res;
         }
+        ctxprof::lap(ctxprof::SB_REBUILD); // LocalAI: hostprof
     }
 
     if (ctxprof::on()) {
@@ -2329,9 +2333,13 @@ llm_graph_result * llama_context::process_ubatch(const llama_ubatch & ubatch, ll
         ctxprof::mark(ctxprof::CT_INPUTS); // LocalAI: hostprof
     }
 
+    ctxprof::lap(-1); // LocalAI: hostprof
     const auto status = graph_compute(res->get_gf(), ubatch.n_tokens > 1, sched_ub);
     if (ctxprof::on()) {
         ctxprof::mark(ctxprof::CT_COMPUTE); // LocalAI: hostprof
+        if (ctxprof::is_rebuilt()) {
+            ctxprof::lap(ctxprof::SB_COMPUTE_REBUILD);
+        }
     }
     if (status != GGML_STATUS_SUCCESS) {
         LLAMA_LOG_ERROR("%s: failed to compute graph, compute status: %d\n", __func__, status);
@@ -2648,6 +2656,7 @@ int llama_context::decode(const llama_batch_ext & batch_inp, llama_greedy_rows *
     if (ctxprof::on()) {
         ctxprof::set_rows((int) batch_inp.tokens.size()); // LocalAI: hostprof
         ctxprof::begin();
+        ctxprof::lap(-1);
     }
     if (!memory) {
         LLAMA_LOG_DEBUG("%s: cannot decode batches with this context (calling encode() instead)\n", __func__);
@@ -2723,10 +2732,12 @@ int llama_context::decode(const llama_batch_ext & batch_inp, llama_greedy_rows *
         sched_need_reserve = true;
     }
 
+    ctxprof::lap(ctxprof::SB_CHECKS); // LocalAI: hostprof
     if (!balloc->init(batch_inp, vocab, output_all)) {
         LLAMA_LOG_ERROR("%s: failed to initialize batch\n", __func__);
         return -1;
     }
+    ctxprof::lap(ctxprof::SB_BATCH); // LocalAI: hostprof
 
     const uint32_t n_tokens_all  = balloc->get_n_tokens();
     const uint32_t n_outputs_all = balloc->get_n_outputs();
@@ -2781,12 +2792,15 @@ int llama_context::decode(const llama_batch_ext & batch_inp, llama_greedy_rows *
     output_swaps.clear();
     embd_batch_idxs.clear();
 
+    ctxprof::lap(ctxprof::SB_MISC); // LocalAI: hostprof
     sched_reserve();
+    ctxprof::lap(ctxprof::SB_RESERVE); // LocalAI: hostprof
 
     bool did_optimize = false;
 
     // handle any pending shifts/copies
     memory_update(false);
+    ctxprof::lap(ctxprof::SB_MEM_UPDATE); // LocalAI: hostprof
 
     llama_memory_context_ptr mctx;
 
@@ -2833,11 +2847,14 @@ int llama_context::decode(const llama_batch_ext & batch_inp, llama_greedy_rows *
         break;
     }
 
+    ctxprof::lap(ctxprof::SB_MEM_INIT); // LocalAI: hostprof
+
     // reserve output buffer
     if (output_reserve(n_outputs_all) < n_outputs_all) {
         LLAMA_LOG_ERROR("%s: could not reserve space for batch with %d outputs\n", __func__, n_outputs_all);
         return -2;
     };
+    ctxprof::lap(ctxprof::SB_OUT_RESERVE); // LocalAI: hostprof
 
     // start a new sampling transaction for this logical batch
     for (const auto & entry : sampling.samplers) {
@@ -2902,6 +2919,7 @@ int llama_context::decode(const llama_batch_ext & batch_inp, llama_greedy_rows *
 
         ggml_status status;
 
+        ctxprof::lap(ctxprof::SB_PRE_UBATCH); // LocalAI: hostprof
         const auto * res = process_ubatch(ubatch, ctx_type_to_graph_type(cparams.ctx_type), mctx.get(), status);
 
         if (!res) {

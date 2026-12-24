@@ -4,6 +4,7 @@
 #include "llama-batch.h"
 #include "llama-io.h"
 #include "llama-model.h"
+#include "hostprof.h" // LocalAI: host stage counters (LLAMA_LOCALAI_HOSTPROF)
 
 #include <algorithm>
 #include <cassert>
@@ -116,6 +117,7 @@ llama_memory_context_ptr llama_memory_hybrid_idx::init_batch(llama_batch_allocr 
             break;
         }
 
+        ctxprof::lap(ctxprof::SB_SPLIT); // LocalAI: hostprof
         // prepare the recurrent batches first
         if (!get_mem_recr()->prepare(ubatches)) {
             // TODO: will the recurrent cache be in an undefined context at this point?
@@ -123,12 +125,14 @@ llama_memory_context_ptr llama_memory_hybrid_idx::init_batch(llama_batch_allocr 
             return std::make_unique<llama_memory_hybrid_idx_context>(LLAMA_MEMORY_STATUS_FAILED_PREPARE);
         }
 
+        ctxprof::lap(ctxprof::SB_RECR_PREP); // LocalAI: hostprof
         // prepare the attention cache
         auto heads_attn = get_mem_attn()->prepare(ubatches);
         if (heads_attn.empty()) {
             LLAMA_LOG_ERROR("%s: failed to prepare attention ubatches\n", __func__);
             return std::make_unique<llama_memory_hybrid_idx_context>(LLAMA_MEMORY_STATUS_FAILED_PREPARE);
         }
+        ctxprof::lap(ctxprof::SB_ATTN_PREP); // LocalAI: hostprof
 
         // the indexer uses the attention cache's slot layout; a separate one can drift from it
         llama_kv_cache::slot_info_vec_t heads_idx;
@@ -616,6 +620,7 @@ bool llama_memory_hybrid_idx_context::apply() {
     if (ctx_idx) {
         res = res & ctx_idx->apply();
     }
+    ctxprof::lap(ctxprof::SB_IDX_APPLY); // LocalAI: hostprof
 
     if (reserve_stale) {
         mem->kpool_reserve_done();
@@ -624,11 +629,13 @@ bool llama_memory_hybrid_idx_context::apply() {
     // Extend the pool layout with this ubatch's cells, then pick what it must re-pool.
     if (res && kpool_track()) {
         mem->kpool_layout_update();
+        ctxprof::lap(ctxprof::SB_KPOOL_LAYOUT); // LocalAI: hostprof
         if (!kpool_st) {
             kpool_st = std::make_unique<kpool_state>();
         }
         kpool_build_state(get_ubatch());
         i_kpool  = i_cur;
+        ctxprof::lap(ctxprof::SB_KPOOL_STATE); // LocalAI: hostprof
     }
 
     return res;
