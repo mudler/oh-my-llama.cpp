@@ -481,16 +481,57 @@ static __device__ __forceinline__ void ggml_cuda_mmq_write_back(
 
 // ---------------------------------------------------------------------------------------------
 
+// LocalAI: 0114. Store one half of a 128-value Q8_1 block per tile.
+// As in quantize_mmq_q8_1, eight lanes share a scale and a signed sum.
+#if defined(BLACKWELL_MMA_AVAILABLE)
+static __device__ __forceinline__ void localai_pack_ds4(
+        const float * tile, block_q8_1_mmq * dst, int first, int count, int rows) {
+    // Pair rows so all lanes reach the shuffles on an odd final column.
+    for (int p = threadIdx.y*32 + threadIdx.x; p < ((count + 1) & ~1)*16; p += 256) {
+        const int row = p / 16;
+        const int col = blockIdx.y*64 + (p % 16)*4;
+        const float4 v = row < count ? ((const float4 *) tile)[row*17 + p%16] : make_float4(1,1,1,1);
+        float amax = fmaxf(fmaxf(fabsf(v.x), fabsf(v.y)), fmaxf(fabsf(v.z), fabsf(v.w)));
+#pragma unroll
+        for (int offset = 4; offset; offset >>= 1) {
+            amax = fmaxf(amax, ggml_cuda_shfl_xor(amax, offset, WARP_SIZE));
+        }
+        // A zero group has zero scale, codes and sum. Do not convert NaN
+        // to an integer when an expert produces an all-zero activation.
+        const float inv = amax > 0.0f ? 127.0f / amax : 0.0f;
+        const float d = inv > 0.0f ? 1.0f / inv : 0.0f;
+        struct alignas(4) { int8_t x, y, z, w; } q;
+        q.x = roundf(v.x*inv);
+        q.y = roundf(v.y*inv);
+        q.z = roundf(v.z*inv);
+        q.w = roundf(v.w*inv);
+        int sum = int(q.x) + int(q.y) + int(q.z) + int(q.w);
+#pragma unroll
+        for (int offset = 4; offset; offset >>= 1) {
+            sum += ggml_cuda_shfl_xor(sum, offset, WARP_SIZE);
+        }
+        if (row < count) {
+            auto & out = dst[(col / 128)*rows + first + row];
+            ggml_cuda_memcpy_1<4>(out.qs + col%128, &q);
+            if (col%32 == 0) {
+                out.ds4[(col%128)/32] = make_half2(d, d*float(sum));
+            }
+        }
+    }
+}
+#endif
+
 // has_fusion: x and x_gate are the up and gate weights.
 // dst is a tensor of type type_dst, offset_dst is the offset of the tile in its values.
-template <ggml_type type, int J, bool fallback, bool fixup, ggml_prec prec_src1, bool has_fusion>
+template <ggml_type type, int J, bool fallback, bool fixup, ggml_prec prec_src1, bool has_fusion, bool direct_pack = false>
 static __device__ __forceinline__ void mul_mat_q_process_tile(
         const char * __restrict__ x, const char * __restrict__ x_gate, const int offset_x, const int * __restrict__ y,
         const int * __restrict__ ids_dst, void * __restrict__ dst, const int64_t offset_dst, float * __restrict__ tmp_fixup,
         const float * __restrict__ y_scale, const ggml_glu_op glu_op, const float glu_limit,
         const float * __restrict__ x_scale, const float * __restrict__ gate_scale,
         const int stride_row_x, const int ncols_y, const int stride_col_dst,
-        const int tile_x_i_max, const int tile_y_j_sup, const int kb0_start, const int kb0_stop, const ggml_type type_dst) {
+        const int tile_x_i_max, const int tile_y_j_sup, const int kb0_start, const int kb0_stop, const ggml_type type_dst, const int first = 0) {
+    GGML_UNUSED(first);
     static_assert(!(fixup && has_fusion), "the fused gate/up path does not split K");
     static_assert(!(fallback && has_fusion), "the fused gate/up path needs nrows_x % 128 == 0");
 
@@ -562,6 +603,20 @@ static __device__ __forceinline__ void mul_mat_q_process_tile(
         return;
     }
 
+#if defined(BLACKWELL_MMA_AVAILABLE)
+    if constexpr (direct_pack) {
+        // Reuse the now dead X/Y tiles. Pad the row stride by one float4.
+        static_assert(type == GGML_TYPE_NVFP4 && J == 64 && I == 128 && nwarps == 8 && has_fusion);
+        __syncthreads();
+        float * tile = (float *) tile_y;
+        ggml_cuda_mmq_write_back<type, J, fallback, prec_src1, has_fusion, GGML_TYPE_F32>(
+            sum, ids_dst, tile, y_scale, 68, tile_x_i_max, tile_y_j_sup, glu_op, glu_limit, x_scale, gate_scale);
+        __syncthreads();
+        localai_pack_ds4(tile, (block_q8_1_mmq *) dst, first, tile_y_j_sup, ncols_y);
+        return;
+    }
+#endif
+
     // The type of dst is a runtime value: as a template parameter it would double the number of compiled MMQ kernels.
     switch (type_dst) {
         case GGML_TYPE_F32:
@@ -609,7 +664,8 @@ static __device__ __forceinline__ void mmq_get_tile_indices(
 // The mul_mat_q kernel implements "stream-k" work partitioning as described in https://arxiv.org/abs/2301.03598
 // force_tiling lets the host use the native tiled path for configs that normally use Stream-K.
 
-template <ggml_type type, int J, bool fallback, ggml_prec prec_src1, bool has_fusion, bool force_tiling = false, mmq_iter_order iter_order = MMQ_ITER_ORDER_IWZJ>
+template <ggml_type type, int J, bool fallback, ggml_prec prec_src1, bool has_fusion, bool force_tiling = false, mmq_iter_order iter_order = MMQ_ITER_ORDER_IWZJ,
+          bool direct_pack = false>
 __launch_bounds__(ggml_cuda_mmq_get_nthreads(type, J, fallback, prec_src1), ggml_cuda_mmq_get_occupancy(type, J, fallback, prec_src1))
 static __global__ void mul_mat_q(
         const char * __restrict__ x, const char * __restrict__ x_gate, const int * __restrict__ y, const int32_t * __restrict__ ids_dst,
@@ -710,7 +766,7 @@ static __global__ void mul_mat_q(
                     break;
                 }
 
-                ids_dst_shared[j] = ids_dst[col_low + j];
+                ids_dst_shared[j] = direct_pack ? j : ids_dst[col_low + j];
             }
             __syncthreads();
         }
@@ -730,10 +786,10 @@ static __global__ void mul_mat_q(
         const float * gate_scale_tile = gate_scale && ids_dst ? gate_scale + zt : gate_scale;
 
         constexpr bool fixup = false;
-        mul_mat_q_process_tile<type, J, fallback, fixup, prec_src1, has_fusion>
-            (x, x_gate, offset_x, y + offset_y, ids_dst_shared, dst, offset_dst, tmp_fixup, y_scale_tile,
+        mul_mat_q_process_tile<type, J, fallback, fixup, prec_src1, has_fusion, direct_pack>
+            (x, x_gate, offset_x, y + offset_y, ids_dst_shared, dst, direct_pack ? 0 : offset_dst, tmp_fixup, y_scale_tile,
              glu_op, glu_limit, x_scale_tile, gate_scale_tile, stride_row_x, ncols_y, stride_col_dst,
-             tile_x_i_max, col_high - col_low, 0, blocks_per_ne00.z, type_dst);
+             tile_x_i_max, col_high - col_low, 0, blocks_per_ne00.z, type_dst, col_low);
         return;
     }
 

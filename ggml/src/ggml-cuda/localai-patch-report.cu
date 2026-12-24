@@ -5,6 +5,7 @@
 #include "localai-patch-report.cuh"
 #include "localai-mmq-stream-k-order.cuh" // 0010
 #include "localai-mmvq-geom.cuh"         // 0026
+#include "localai-direct-pack.cuh"      // 0114
 #include "localai-ssm-conv-policy.cuh"   // 0109
 #include "localai-gdn-mma.cuh"       // 0107
 #include "localai-hc-norm.cuh"           // 0097
@@ -147,6 +148,8 @@ const char * ggml_backend_cuda_localai_patch_report(void) {
                 info.devices[id].warp_size != 32 ? "not_used" : localai_mmvq_geom_enabled(id) ? "on" : "off");
 
             // 0109: device policy. Each prefill also has to match the graph and layout.
+            localai_report_switch(out, first, "localai_direct_pack",
+                !localai_direct_pack::supported(id) ? "not_used" : localai_direct_pack::enabled(id) ? "on" : "off");
             localai_report_switch(out, first, "localai_ssm_conv_prefill",
                 !localai_ssm_conv::supported(id) ? "not_used" : localai_ssm_conv::enabled(id) ? "on" : "off");
 

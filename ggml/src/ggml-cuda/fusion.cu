@@ -8,6 +8,7 @@
 #include "fp8.cuh"
 #include "gated_delta_net.cuh"
 #include "inkling2.cuh"
+#include "localai-direct-pack.cuh" // 0114
 #include "mm.cuh"
 #include "mmq-few.cuh"
 #include "mmvf.cuh"
@@ -2017,6 +2018,56 @@ static int ggml_cuda_try_fuse_hc_weights(ggml_backend_cuda_context * cuda_ctx, g
 }
 
 // try and fuse nodes and return the number of nodes to skip
+// LocalAI: 0114. The GLU is private to the down projection. Use its graph
+// allocation for compact Q8_1 blocks, including the last tile's load padding.
+static ggml_tensor * localai_direct_down(const ggml_cgraph * graph, int i, const ggml_tensor * up,
+                                         const ggml_tensor * gate, const ggml_tensor * glu, int device) {
+    const auto * a = up->src[0];
+    const auto * x = up->src[1];
+    const auto * ids = up->src[2];
+    if (up->op != GGML_OP_MUL_MAT_ID || a->type != GGML_TYPE_NVFP4 || i + 3 >= graph->n_nodes ||
+        (x->ne[2] != 2048 && x->ne[2] != 2044) || !localai_direct_pack::enabled(device)) {
+        return nullptr;
+    }
+    auto * down = graph->nodes[i + 3];
+    if (down->op != GGML_OP_MUL_MAT_ID || down->src[1] != glu || down->src[2] != ids ||
+        ggml_get_src_scale(up, 1) || ggml_get_src_scale(gate, 1) || ggml_get_src_scale(down, 1) ||
+        ggml_get_src_scale(down, 0) || ggml_get_op_params_i32(down, 1) != GGML_HINT_NONE ||
+        ggml_get_glu_op(glu) != GGML_GLU_OP_SWIGLU || gate->src[2] != ids || gate->src[1] != x ||
+        ggml_prec_get_src(down, 1) != GGML_PREC_UNDEFINED) {
+        return nullptr;
+    }
+    const auto * w = down->src[0];
+    const auto * g = gate->src[0];
+    if (a->ne[0] != 2048 || a->ne[1] != 512 || a->ne[2] != 256 || a->ne[3] != 1 ||
+        g->type != a->type || !ggml_are_same_shape(g, a) ||
+        w->type != GGML_TYPE_Q5_K || w->ne[0] != 512 || w->ne[1] != 2048 || w->ne[2] != 256 || w->ne[3] != 1 ||
+        x->type != GGML_TYPE_F32 || x->ne[0] != 2048 || x->ne[1] != 1 || x->ne[3] != 1 ||
+        ids->nb[0] != sizeof(int32_t) || ids->nb[1] % sizeof(int32_t) || ids->nb[1] > (1u << 21) ||
+        ids->type != GGML_TYPE_I32 || ids->ne[0] != 8 || ids->ne[1] != x->ne[2] || !ggml_is_matrix(ids) ||
+        glu->ne[3] != 1 || down->ne[3] != 1 ||
+        glu->type != GGML_TYPE_F32 || glu->ne[0] != 512 || glu->ne[1] != 8 || glu->ne[2] != x->ne[2] ||
+        down->type != GGML_TYPE_F32 || down->ne[0] != 2048 || down->ne[1] != 8 || down->ne[2] != x->ne[2] ||
+        !ggml_is_contiguous(glu) || !ggml_is_contiguous(down) || !ggml_is_contiguous(w) ||
+        !ggml_is_contiguous(a) || !ggml_is_contiguous(g) || (uintptr_t) glu->data % 16 ||
+        ggml_cuda_tensors_overlap(glu, down)) {
+        return nullptr;
+    }
+    const int last = i + 3;
+    if (!ggml_can_fuse_subgraph(graph, i, { up->op, up->op, GGML_OP_GLU, down->op }, { last }) ||
+        !ggml_cuda_check_fusion_memory_ranges(graph, i, 4, &last, 1, x)) {
+        return nullptr;
+    }
+    const auto buft = ggml_backend_cuda_buffer_type(device);
+    for (const auto * t : { a, g, w, ids, ggml_get_src_scale(up, 0), ggml_get_src_scale(gate, 0) }) {
+        if (t && (!t->buffer || t->buffer->buft != buft ||
+                  ggml_cuda_tensors_overlap(glu, t) || ggml_cuda_tensors_overlap(down, t))) {
+            return nullptr;
+        }
+    }
+    return down;
+}
+
 int ggml_cuda_try_fuse(ggml_backend_cuda_context * cuda_ctx, ggml_cgraph * cgraph, int i) {
     if (int n = ggml_cuda_try_fuse_inkling2(cuda_ctx, cgraph, i)) {
         return n;
@@ -2431,9 +2482,10 @@ int ggml_cuda_try_fuse(ggml_backend_cuda_context * cuda_ctx, ggml_cgraph * cgrap
                 fusion_data.glu_limit  = ggml_get_op_params_f32(glu, 3);
                 fusion_data.prec_src1  = ggml_prec_get_src(up, 1);
 
-                ggml_cuda_mul_mat_q(*cuda_ctx, src0, src1, ids, glu, &fusion_data);
+                auto * down = localai_direct_down(cgraph, i, up, gate, glu, cuda_ctx->device);
+                const bool packed = ggml_cuda_mul_mat_q(*cuda_ctx, src0, src1, ids, glu, &fusion_data, nullptr, down);
                 fused_mul_mat_vec = true;
-                fused_node_count  = 3;
+                fused_node_count  = packed ? 4 : 3;
                 break;
             }
         }
