@@ -1,6 +1,7 @@
 #include "speculative.h"
 
 #include "common.h"
+#include "localai-draft-vocab.h" // LocalAI: draft vocabulary trim
 #include "ggml.h"
 #include "ggml-cpp.h"
 #include "llama.h"
@@ -3380,6 +3381,23 @@ common_speculative_init_result::common_speculative_init_result(
         cparams.n_vocab_subset = vocab_ids.size();
     }
 
+    // LocalAI: no list given: a shortlist from the token attributes of the vocabulary
+    auto vocab_derive = [&](const llama_model * m) {
+        auto & d = params.speculative.draft;
+        if (vocab_ids.empty() && (d.vocab_trim > 0 || d.vocab_auto)) {
+            const llama_vocab * vocab = llama_model_get_vocab(m);
+            const int32_t size = d.vocab_trim > 0 ? d.vocab_trim : draft_vocab_policy::auto_size(llama_vocab_n_tokens(vocab));
+            if (size > 0) {
+                vocab_ids = localai_draft_vocab_ids(vocab, size);
+                cparams.vocab_subset   = vocab_ids.data();
+                cparams.n_vocab_subset = vocab_ids.size();
+            }
+        }
+        if (vocab_ids.empty()) {
+            d.vocab_auto = false; // nothing to choose between
+        }
+    };
+
     std::string model_path;
     if (has_draft) {
         model_path = params.speculative.draft.mparams.path;
@@ -3393,6 +3411,7 @@ common_speculative_init_result::common_speculative_init_result(
 
         pimpl->model.reset(model_dft);
 
+        vocab_derive(model_dft); // LocalAI
         llama_context * ctx_dft = llama_init_from_model(model_dft, cparams);
         if (ctx_dft == nullptr) {
             LOG_ERR("%s: failed to create MTP context\n", __func__);
@@ -3404,6 +3423,8 @@ common_speculative_init_result::common_speculative_init_result(
         model_path = params.model.path;
 
         LOG_INF("%s: creating MTP draft context against the target model '%s'\n", __func__, model_path.c_str());
+
+        vocab_derive(model_tgt); // LocalAI
 
         llama_context * ctx_dft = llama_init_from_model(model_tgt, cparams);
         if (ctx_dft == nullptr) {

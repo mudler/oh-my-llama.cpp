@@ -4435,9 +4435,16 @@ common_params_context common_params_parser_init(common_params & params, llama_ex
     add_opt(common_arg(
         {"--spec-draft-vocab"}, "FNAME",
         "draft LM head computes only the token ids in FNAME (JSON array or one id per line) and the end-of-generation ids, "
-        "build the list with scripts/build-draft-vocab.py (default: full LM head)",
+        "build the list with scripts/build-draft-vocab.py; LocalAI: also auto, or a number of ids taken from the vocabulary (default: full LM head)",
         [](common_params & params, const std::string & value) {
-            params.speculative.draft.vocab_file = value;
+            // LocalAI: "auto" lets the server choose the size and the head, a number is the size of a shortlist taken from the vocabulary
+            if (value == "auto") {
+                params.speculative.draft.vocab_auto = true;
+            } else if (!value.empty() && value.find_first_not_of("0123456789") == std::string::npos) {
+                params.speculative.draft.vocab_trim = std::stoi(value);
+            } else {
+                params.speculative.draft.vocab_file = value;
+            }
         }
     ).set_spec().set_examples({LLAMA_EXAMPLE_SPECULATIVE, LLAMA_EXAMPLE_SERVER, LLAMA_EXAMPLE_CLI}).set_env("LLAMA_ARG_SPEC_DRAFT_VOCAB"));
     add_opt(common_arg(

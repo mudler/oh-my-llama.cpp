@@ -356,6 +356,8 @@ struct common_params_speculative_draft {
     float p_min   = 0.0f; // minimum speculative decoding probability (greedy)
 
     std::string vocab_file; // token ids the draft LM head computes, see --spec-draft-vocab (empty = full LM head)
+    int32_t vocab_trim = 0;     // LocalAI: no vocab_file: a shortlist of this many ids from the vocabulary (0 = full LM head)
+    bool    vocab_auto = false; // LocalAI: the server chooses between the shortlist and the full head from the measured speed
 
     bool backend_sampling = true; // offload draft sampling to the backend (default: on)
 

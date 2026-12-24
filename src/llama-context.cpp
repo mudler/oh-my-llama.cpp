@@ -3498,7 +3498,7 @@ llm_graph_params llama_context::graph_params(
         /*.n_outputs   =*/ n_outputs,
         /*.cb          =*/ graph_get_cb(),
         /*.res         =*/ res,
-        /*.vocab_subset =*/ vocab_subset.get(),
+        /*.vocab_subset =*/ vocab_subset_active ? vocab_subset.get() : nullptr, // LocalAI: llama_set_draft_vocab
     };
 }
 
@@ -3519,6 +3519,14 @@ void llama_context::sched_graph_realloc(ggml_backend_sched_t sched, ggml_cgraph 
     LLAMA_LOG_INFO("%s: graph reallocation: nodes = %d (changed = %d), splits = %d, n_same = %d, n_diff = %d\n",
             __func__, ggml_graph_n_nodes(gf), graph_size_changed, ggml_backend_sched_get_n_splits(sched),
             lctx->n_reallocs_same, lctx->n_reallocs_diff);
+}
+
+// LocalAI: the graph shape changes with the head, so the next decode reserves again
+void llama_context::set_vocab_subset_active(bool value) {
+    if (vocab_subset && vocab_subset_active != value) {
+        sched_need_reserve = true;
+    }
+    vocab_subset_active = value;
 }
 
 // reduced draft LM head: the listed ids get exact logits from a copy of their rows of the head, every other id gets -inf
@@ -5473,6 +5481,10 @@ struct ggml_cgraph * llama_graph_reserve(
 }
 
 // llama adapter API
+
+void llama_set_draft_vocab(llama_context * ctx, bool reduced) { // LocalAI
+    ctx->set_vocab_subset_active(reduced);
+}
 
 int32_t llama_set_adapters_lora(
             llama_context * ctx,

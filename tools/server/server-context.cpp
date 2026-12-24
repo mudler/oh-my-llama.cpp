@@ -1,6 +1,7 @@
 #include "server-context.h"
 #include "serving_policy.h" // LocalAI paged serving, see backend/cpp/llama-cpp/PATCHES.md in LocalAI
 #include "draft_policy.h" // LocalAI: adaptive draft length (spec_adaptive)
+#include "draft_vocab_policy.h" // LocalAI: draft vocabulary trim guard (spec_vocab_trim auto)
 #include <atomic>
 #include <thread>
 #include "base64.hpp"
@@ -1583,6 +1584,7 @@ private:
                     return false;
                 }
 
+                params_base.speculative.draft.vocab_auto = params_dft.speculative.draft.vocab_auto; // LocalAI: spec_vocab_trim auto (cleared when there is no shortlist)
                 params_base.speculative.draft.ctx_tgt = ctx_tgt;
                 params_base.speculative.draft.ctx_dft = ctx_dft;
             }
@@ -2417,6 +2419,9 @@ private:
     bool    spec_paused_now = false; // LocalAI: drafting paused by spec_max_streams
     draft_policy::policy spec_policy;  // LocalAI: spec_adaptive draft lengths
     int32_t spec_n_decode = 0;         // LocalAI: decode tokens of this step's batch (spec_adaptive)
+    draft_vocab_policy::controller spec_vocab; // LocalAI: shortlist or full draft head (spec_vocab_trim auto)
+    int32_t spec_vocab_tokens = 0;     // LocalAI: tokens the verifies of this step produced
+    int64_t spec_vocab_us     = 0;     // LocalAI: drafter time of this step
 
     // start a prompt from the cells of another slot that holds a longer prefix of it, busy or idle:
     // seq_cp shares the cells, nothing is copied or computed again. Returns the new n_past.
@@ -4891,6 +4896,15 @@ private:
             }
         }
         spec_policy.observe_step(ggml_time_us() - t_step, batch.size(), batch.size() == spec_n_decode); // LocalAI: spec_adaptive
+        if (params_base.speculative.draft.vocab_auto && ctx_dft && spec_vocab_tokens > 0 && batch.size() == spec_n_decode) { // LocalAI: spec_vocab_trim auto
+            if (spec_vocab.observe(spec_vocab_tokens, (double) (ggml_time_us() - t_step + spec_vocab_us))) {
+                llama_set_draft_vocab(ctx_dft, spec_vocab.head());
+                SRV_INF("spec_vocab_trim: %s head (tokens/s: shortlist %.1f, full %.1f)\n", spec_vocab.head() ? "shortlist" : "full",
+                        spec_vocab.rate_of(true), spec_vocab.rate_of(false));
+            }
+        }
+        spec_vocab_tokens = 0;
+        spec_vocab_us     = 0;
 
         try {
             update_score_suffixes();
@@ -5214,6 +5228,7 @@ private:
                 const int64_t t_draft = ggml_time_us(); // LocalAI: spec_adaptive
                 common_speculative_draft(spec.get());
                 spec_policy.observe_draft(ggml_time_us() - t_draft); // LocalAI: spec_adaptive
+                spec_vocab_us += ggml_time_us() - t_draft; // LocalAI: spec_vocab_trim auto
             });
         }
 
@@ -6559,6 +6574,7 @@ private:
 
                 GGML_ASSERT(accepted.size() >= 1);
 
+                spec_vocab_tokens += (int32_t) accepted.size(); // LocalAI: spec_vocab_trim auto
                 if (params_base.spec_adaptive && !slot.spec_is_replay && synth_probs.empty()) { // LocalAI: spec_adaptive
                     spec_policy.observe_accept(slot.id, (int32_t) n_draft, (int32_t) accepted.size() - 1, slot.spec_draft_p.size() >= n_draft ? slot.spec_draft_p.data() : nullptr);
                 }

@@ -1017,6 +1017,7 @@ struct llm_graph_params {
             h_nextn_dev   == other.h_nextn_dev   &&
             h_nextn_src   == other.h_nextn_src   &&
             model == other.model &&
+            vocab_subset == other.vocab_subset && // LocalAI: llama_set_draft_vocab
             gtype == other.gtype &&
             cvec  == other.cvec  &&
             loras == other.loras &&

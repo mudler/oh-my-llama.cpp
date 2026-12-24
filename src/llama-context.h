@@ -124,6 +124,7 @@ struct llama_context {
     void set_abort_callback(bool (*abort_callback)(void * data), void * abort_callback_data);
 
     void set_embeddings (bool value);
+    void set_vocab_subset_active(bool value); // LocalAI: switch between the reduced and the full LM head
     void set_embeddings_nextn(bool value, bool masked);
     void set_embeddings_layer_inp(uint32_t lid, bool enable);
     void set_embeddings_layer_inp_dev(bool value);
@@ -527,6 +528,7 @@ private:
 
     // reduced draft LM head, nullptr = full LM head
     std::unique_ptr<llama_vocab_subset>  vocab_subset;
+    bool                                 vocab_subset_active = true; // LocalAI: llama_set_draft_vocab
     std::vector<ggml_context_ptr>        vocab_subset_ctxs;
     std::vector<ggml_backend_buffer_ptr> vocab_subset_bufs;
 
