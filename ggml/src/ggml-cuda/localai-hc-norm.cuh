@@ -42,6 +42,21 @@ static inline bool localai_hc_norm_enabled(const int device) {
     return thor || info.cc == GGML_CUDA_CC_GB10;
 }
 
+// LocalAI 0116: the hc_post in front of the norm of the next mix. LLAMA_LOCALAI_HC_POST, read once: unset = the policy of
+// the norm fusion switch, 0 = the hc_post and the norm run as two kernels, 1 = on wherever the norm fusion runs.
+static inline bool localai_hc_post_enabled(const int device) {
+    static const int mode = [] {
+        const char * env = getenv("LLAMA_LOCALAI_HC_POST");
+        return env != nullptr ? (atoi(env) != 0 ? 1 : 0) : -1;
+    }();
+    return mode != 0 && localai_hc_norm_enabled(device);
+}
+
+// at node post_idx (a DSV4_HC_POST) followed by the RMS_NORM and MUL of the next mix: run the three in one kernel; returns
+// the number of nodes after post_idx that it consumed, 0 for none. gate_scale_in/out: the fused [SCALE ->] SIGMOID -> SCALE chain
+int ggml_cuda_try_fuse_hc_post_norm(ggml_backend_cuda_context * cuda_ctx, ggml_cgraph * cgraph, int post_idx,
+        const ggml_tensor * gate_scale_in, const ggml_tensor * gate_scale_out);
+
 // at node i (an RMS_NORM): fuse the norm of a hyper-connection mix; returns the number of nodes to skip, 0 for none
 int ggml_cuda_try_fuse_hc_norm(ggml_backend_cuda_context * cuda_ctx, ggml_cgraph * cgraph, int i);
 

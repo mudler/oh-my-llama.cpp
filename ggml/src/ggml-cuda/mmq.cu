@@ -405,7 +405,10 @@ bool ggml_cuda_mul_mat_q(
             const int64_t s11 = src1->nb[1] / ts_src1;
             const int64_t s12 = src1->nb[2] / ts_src1;
             const int64_t s13 = src1->nb[3] / ts_src1;
-            if (hc_norm) {
+            if (hc_norm && hc_norm->q8_ready) {
+                // LocalAI 0116: the hc_post kernel before the norm quantised the stream already
+                GGML_ASSERT(!use_native_fp4 && ne12 == 1 && ne13 == 1 && ne10 == ne10_padded);
+            } else if (hc_norm) {
                 // LocalAI 0097: the row scale, the norm weight and the q8_1 quantiser in one kernel
                 GGML_ASSERT(!use_native_fp4 && ne12 == 1 && ne13 == 1 && ne10 == ne10_padded);
                 ggml_cuda_hc_norm_quantize(ctx, src1_q8_1.get(), stream);
@@ -430,7 +433,7 @@ bool ggml_cuda_mul_mat_q(
         const int64_t s13 = ne12*s12;
 
         const mmq_args args = {
-            src0_d, src0->type, (const int *) src1_q8_1.ptr, nullptr, nullptr, dst_d, dst->type,
+            src0_d, src0->type, (const int *) (hc_norm && hc_norm->q8_ready ? hc_norm->q8 : (const void *) src1_q8_1.ptr), nullptr, nullptr, dst_d, dst->type,
             src0->type == GGML_TYPE_NVFP4 && use_native_fp4 ? src1_scale.ptr : nullptr,
             ne00, ne01, ne1, s01, ne11, s1,
             ne02, ne12, s02, s12, s2,

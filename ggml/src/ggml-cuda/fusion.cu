@@ -2639,11 +2639,18 @@ int ggml_cuda_try_fuse(ggml_backend_cuda_context * cuda_ctx, ggml_cgraph * cgrap
     }
 
     if (ggml_cuda_can_fuse(cgraph, i, { GGML_OP_SCALE, GGML_OP_UNARY, GGML_OP_SCALE, GGML_OP_DSV4_HC_POST }, { GGML_UNARY_OP_SIGMOID })) {
+        // LocalAI 0116: the hc_post, the norm of the next mix and its quantiser in one kernel
+        if (int n = ggml_cuda_try_fuse_hc_post_norm(cuda_ctx, cgraph, i + 3, node, cgraph->nodes[i + 2])) {
+            return 3 + n;
+        }
         ggml_cuda_op_dsv4_hc_post(*cuda_ctx, cgraph->nodes[i + 3], node, cgraph->nodes[i + 2]);
         return 3;
     }
 
     if (ggml_cuda_can_fuse(cgraph, i, { GGML_OP_UNARY, GGML_OP_SCALE, GGML_OP_DSV4_HC_POST }, { GGML_UNARY_OP_SIGMOID })) {
+        if (int n = ggml_cuda_try_fuse_hc_post_norm(cuda_ctx, cgraph, i + 2, nullptr, cgraph->nodes[i + 1])) {
+            return 2 + n;
+        }
         ggml_cuda_op_dsv4_hc_post(*cuda_ctx, cgraph->nodes[i + 2], nullptr, cgraph->nodes[i + 1]);
         return 2;
     }

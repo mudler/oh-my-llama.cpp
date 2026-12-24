@@ -191,12 +191,22 @@ struct ggml_cuda_hc_norm_state {
     const ggml_tensor * x       = nullptr;
     const ggml_tensor * w       = nullptr;
     float               eps     = 0.0f;
+    // LocalAI 0116: the stream row was formed by the hc_post that precedes the norm, in the kernel that also quantised it:
+    // the q8_1 blocks and the row scales are in buffers of the context and the MUL_MAT does not quantise
+    bool                q8_ready = false;
+    const void *        q8       = nullptr;
+    const float *       scales   = nullptr; // null: the row scales are in mul->data
 };
 
 struct ggml_backend_cuda_context {
     int device;
     std::string name;
     ggml_cuda_hc_norm_state hc_norm;
+    // LocalAI 0116: buffers of the fused hc_post and norm (q8_1 blocks, row scales), grown when a larger batch arrives
+    void *  hc_post_q8          = nullptr;
+    size_t  hc_post_q8_size     = 0;
+    float * hc_post_scales      = nullptr;
+    size_t  hc_post_scales_size = 0;
     cudaEvent_t copy_event = nullptr;
 
     cudaStream_t streams[GGML_CUDA_MAX_DEVICES][GGML_CUDA_MAX_STREAMS] = {};
