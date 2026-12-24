@@ -2,6 +2,7 @@
 #include "common-context.cuh"
 #include "mm.cuh"
 #include "localai-hc-norm.cuh"
+#include "localai-int8-dense.cuh" // LocalAI: int8 dense projections (0122)
 #include "convert.cuh"
 #include "fp8.cuh"
 #include "fusion.cuh"
@@ -448,6 +449,10 @@ static bool ggml_cuda_mul_mat(ggml_backend_cuda_context & ctx, const ggml_tensor
     }
 
     if (ggml_cuda_op_mul_mat_use_fwht(dst) && ggml_cuda_op_fwht(ctx, src1, dst)) {
+        return false;
+    }
+
+    if (localai_int8_dense_mul_mat(ctx, src0, src1, dst)) { // LocalAI 0122: int8 W8A8 for dense prompt projections
         return false;
     }
 
