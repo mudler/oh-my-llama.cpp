@@ -1534,6 +1534,12 @@ static int ggml_cuda_try_fuse_ssm_conv_hist(ggml_backend_cuda_context * cuda_ctx
         }
     }
 
+    // LocalAI: 0140. Long prompt batches of the shapes it supports: its kernel; any other batch: the upstream tiled kernel.
+    if (n_t > 32 && localai_ssm_conv::eligible_hist(cuda_ctx->device, x, w, hist, n_dst)) {
+        localai_ssm_conv::launch_hist(cuda_ctx->stream(), x, w, hist, cols, silu, n_dst);
+        return n - 1;
+    }
+
     ggml_cuda_ssm_conv_state args = {};
     args.state    = (const float *) hist->data;
     args.state_sc = 1;
