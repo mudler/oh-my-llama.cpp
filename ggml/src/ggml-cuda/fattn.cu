@@ -519,6 +519,8 @@ static void ggml_cuda_flash_attn_ext_mma_f16_switch_ncols1(ggml_backend_cuda_con
     ggml_cuda_flash_attn_ext_mma_f16_case<DKQ, DV, 64/ncols2, ncols2, type_K, type_V>(ctx, dst);
 }
 
+#include "localai-fa-ncols2.cuh" // LocalAI: switch of the least-padding ncols2 (0012)
+
 static int ggml_cuda_flash_attn_ext_mma_f16_get_ncols2(const int cc, const ggml_tensor * dst) {
     const ggml_tensor * KQV     = dst;
     const ggml_tensor * Q       = dst->src[0];
@@ -575,6 +577,19 @@ static int ggml_cuda_flash_attn_ext_mma_f16_get_ncols2(const int cc, const ggml_
     int ncols2 = 1;
     while (gqa_ratio > ncols2 && ncols2 < ncols2_max) {
         ncols2 *= 2;
+    }
+
+    // For large batches use the ncols2 with the least head padding, ties go to the larger ncols2.
+    // The sparse variants only exist for ncols2 == 8.
+    if (ncols2_max == 8 && gqa_ratio > 4 && GGML_CUDA_CC_IS_NVIDIA(cc) &&
+            localai_fa_ncols2_enabled(cc) && // LocalAI: GB10 unless the switch says otherwise (0012)
+            Q->ne[1] >= 32 && ggml_get_op_params_i32(dst, 4) == 0) {
+        const auto padded = [&](const int n) { return (gqa_ratio + n - 1) / n * n; };
+        for (const int n : {4, 2}) {
+            if (padded(n) < padded(ncols2)) {
+                ncols2 = n;
+            }
+        }
     }
     return ncols2;
 }
