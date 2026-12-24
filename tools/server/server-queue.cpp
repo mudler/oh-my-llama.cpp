@@ -5,6 +5,7 @@
 
 #include <algorithm>
 #include <chrono>
+#include <cstdlib>
 #include <iterator>
 #include <thread>
 
@@ -21,6 +22,19 @@
 //
 // server_queue
 //
+
+// LocalAI: yield_park (patch 0251). Nearly every decode step ends its yield while the worker thread waits with no
+// task in hand. Upstream then wakes the worker and waits for its answer: two thread wake-ups between two steps, at a
+// time when the device has no work. With the switch on, the loop thread does not wait for a worker that holds no
+// task. The worker leaves on its own, or serves the next yield if that one starts first. A worker that holds a task
+// is waited for as before. Off by default: LLAMA_LOCALAI_YIELD_PARK=1 turns it on, else the upstream hand-over runs.
+static bool localai_yield_park_on() {
+    static const bool on = [] {
+        const char * v = std::getenv("LLAMA_LOCALAI_YIELD_PARK");
+        return v && v[0] == '1' && v[1] == '\0';
+    }();
+    return on;
+}
 
 static bool task_resets_idle_timer(server_task_type type) {
     return type != SERVER_TASK_TYPE_METRICS;
@@ -197,6 +211,7 @@ void server_queue::worker_loop() {
         }
 
         // process tasks while the yield is active
+        bool released = false; // LocalAI: yield_park
         while (true) {
             bool terminated = false;
             try {
@@ -215,13 +230,22 @@ void server_queue::worker_loop() {
             if (!queue_tasks.empty()) {
                 continue; // a new task arrived in the meantime
             }
+            worker.parked = true; // LocalAI: yield_park
             condition_tasks.wait(lock, [&]{
                 return worker.stop || !running || !worker.yielding || !queue_tasks.empty();
             });
+            worker.parked = false;
+            // LocalAI: yield_park. The yield ended and its thread did not wait: take no task, and say so under the
+            // same lock, so the start of the next yield never sees a worker between two states.
+            if (localai_yield_park_on() && !worker.yielding) {
+                worker.busy = false;
+                released    = true;
+                break;
+            }
         }
 
         // signal to yield_to_queue() that no more tasks will be processed
-        {
+        if (!released) {
             std::unique_lock<std::mutex> lock(mutex_tasks);
             worker.busy = false;
         }
@@ -249,11 +273,20 @@ void server_queue::yield_to_queue(std::function<void()> && work) {
 
     {
         std::unique_lock<std::mutex> lock(mutex_tasks);
-        GGML_ASSERT(!worker.busy && "yield_to_queue() cannot be nested");
-        worker.busy     = true;
-        worker.yielding = true;
+        if (localai_yield_park_on() && worker.busy && worker.parked) {
+            // LocalAI: yield_park. The worker of the last yield still waits: it serves this yield too.
+            GGML_ASSERT(!worker.yielding && "yield_to_queue() cannot be nested");
+            worker.yielding = true;
+            if (!queue_tasks.empty()) {
+                condition_tasks.notify_all();
+            }
+        } else {
+            GGML_ASSERT(!worker.busy && "yield_to_queue() cannot be nested");
+            worker.busy     = true;
+            worker.yielding = true;
+            worker.cv.notify_one();
+        }
     }
-    worker.cv.notify_one();
 
     // run the work on the current thread, so that all ggml compute stays on the same thread
     std::exception_ptr exception;
@@ -269,9 +302,11 @@ void server_queue::yield_to_queue(std::function<void()> && work) {
         // the yield is over, wait for the worker to finish its current task
         worker.yielding = false;
         condition_tasks.notify_all();
-        condition_tasks.wait(lock, [&]{
-            return !worker.busy;
-        });
+        if (!(localai_yield_park_on() && worker.parked)) { // LocalAI: yield_park, a parked worker holds no task
+            condition_tasks.wait(lock, [&]{
+                return !worker.busy;
+            });
+        }
 
         // put the declined tasks back, keeping their order
         while (!queue_tasks_unhandled.empty()) {

@@ -46,6 +46,7 @@ private:
         bool stop     = false;
         bool busy     = false; // set by yield_to_queue(), cleared by the worker once it is done processing tasks
         bool yielding = false; // work() is still running on the start_loop() thread
+        bool parked   = false; // LocalAI: yield_park (patch 0251), the worker waits inside a yield and holds no task
     };
     worker_t worker;
 
