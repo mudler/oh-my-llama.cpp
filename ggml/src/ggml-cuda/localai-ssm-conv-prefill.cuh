@@ -23,7 +23,7 @@ static inline bool eligible(int device, const ggml_tensor * x, const ggml_tensor
     return tokens >= 128 && tokens <= 2048 && seqs >= 1 && seqs <= 2 && x->ne[0] == channels && x->ne[3] == 1 &&
            x->nb[1] == channels*sizeof(float) &&
 #else
-    return tokens >= 512 && tokens <= 2048 && seqs >= 1 && seqs <= 4 && x->ne[0] == channels && x->ne[3] == 1 &&
+    return tokens >= 512 && tokens <= 16384 && seqs >= 1 && seqs <= 4 && x->ne[0] == channels && x->ne[3] == 1 &&
            (x->nb[1] == channels*sizeof(float) || x->nb[1] == 12288*sizeof(float)) &&
 #endif
            (seqs == 1 || x->nb[2] == x->nb[1]*tokens) && store->nb[1] == 3*channels*sizeof(float) &&
@@ -48,7 +48,7 @@ static inline bool eligible_hist(int device, const ggml_tensor * x, const ggml_t
     return tokens >= 128 && tokens <= 2048 && seqs >= 1 && seqs <= 2 && x->ne[0] == channels && x->ne[3] == 1 &&
            x->nb[1] == channels*sizeof(float) &&
 #else
-    return tokens >= 512 && tokens <= 2048 && seqs >= 1 && seqs <= 4 && x->ne[0] == channels && x->ne[3] == 1 &&
+    return tokens >= 512 && tokens <= 16384 && seqs >= 1 && seqs <= 4 && x->ne[0] == channels && x->ne[3] == 1 &&
            (x->nb[1] == channels*sizeof(float) || x->nb[1] == 12288*sizeof(float)) &&
 #endif
            hist_enabled() && n_dst >= 1 && n_dst <= tokens && hist->ne[0] == channels &&
