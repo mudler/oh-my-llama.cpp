@@ -771,8 +771,8 @@ static constexpr __host__ __device__ int calc_rows_per_block(ggml_type type, int
 }
 
 // The type of dst is a runtime value: as a template parameter it would double the number of compiled kernels.
-template <ggml_type type, int ncols_dst, bool has_fusion, bool small_k = false, bool halve_iters = false>
-__launch_bounds__(calc_nwarps(type, ncols_dst, get_device_table_id(), small_k, halve_iters)*ggml_cuda_get_physical_warp_size(), 1)
+template <ggml_type type, int ncols_dst, bool has_fusion, bool small_k = false, bool halve_iters = false, int localai_nwarps = 0, int localai_rows = 0> // LocalAI: fixed geometry (0026)
+__launch_bounds__((localai_nwarps > 0 ? localai_nwarps : calc_nwarps(type, ncols_dst, get_device_table_id(), small_k, halve_iters))*ggml_cuda_get_physical_warp_size(), 1) // LocalAI
 static __global__ void mul_mat_vec_q(
         const void * vx_ptr, const void * vy_ptr, const int32_t * ids_ptr, const ggml_cuda_mm_fusion_args_device fusion, void * dst_ptr,
         const ggml_type type_dst, const uint32_t ncols_x, const uint32_t nrows_dst, const uint3 nchannels_y, const uint32_t stride_row_x, const uint32_t stride_col_y,
@@ -789,8 +789,8 @@ static __global__ void mul_mat_vec_q(
     constexpr int qi  = ggml_cuda_type_traits<type>::qi;
     constexpr int vdr = get_vdr_mmvq(type);
     constexpr mmvq_parameter_table_id table_id = get_device_table_id();
-    constexpr int nwarps = calc_nwarps(type, ncols_dst, table_id, small_k, halve_iters);
-    constexpr int rows_per_cuda_block = calc_rows_per_block(type, ncols_dst, table_id, small_k, nwarps);
+    constexpr int nwarps = localai_nwarps > 0 ? localai_nwarps : calc_nwarps(type, ncols_dst, table_id, small_k, halve_iters); // LocalAI: (0026)
+    constexpr int rows_per_cuda_block = localai_rows > 0 ? localai_rows : calc_rows_per_block(type, ncols_dst, table_id, small_k, nwarps); // LocalAI
     constexpr int warp_size = ggml_cuda_get_physical_warp_size();
 
     constexpr vec_dot_q_cuda_t vec_dot_q_cuda = get_vec_dot_q_cuda(type);
@@ -1317,6 +1317,7 @@ static void mul_mat_vec_q_moe_launch(
 }
 
 #include "localai-mmvq-moe-group.cuh" // LocalAI: MUL_MAT_ID for 2-8 tokens reads each expert once (0016)
+#include "localai-mmvq-geom-launch.cuh" // LocalAI: Thor launch geometry (0026)
 
 template <ggml_type type>
 static void mul_mat_vec_q_switch_ncols_dst(
@@ -1422,6 +1423,13 @@ static void mul_mat_vec_q_switch_ncols_dst(
             stride_channel_x, stride_channel_y, stride_channel_dst,
             ncols_dst, ids_stride, warp_size, nchannels_dst, stream);
         return;
+    }
+
+    if (type_dst == GGML_TYPE_F32 && localai_mmvq_geom_launch<type>(vx, vy, ids, fusion, (float *) dst, ncols_x, nchannels_y_fd, nrows_x, stride_row_x, stride_col_y, // LocalAI: Thor geometry (0026)
+            stride_col_dst, channel_ratio_fd, stride_channel_x, stride_channel_y, stride_channel_dst, sample_ratio_fd, // LocalAI
+            stride_sample_x, stride_sample_y, stride_sample_dst, ids_stride, nchannels_dst, nsamples_dst, ncols_dst, // LocalAI
+            device, warp_size, stream)) { // LocalAI
+        return; // LocalAI
     }
 
     const bool has_fusion = mmvq_has_fusion(fusion);
