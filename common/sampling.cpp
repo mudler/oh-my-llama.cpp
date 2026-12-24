@@ -4,6 +4,7 @@
 #include "fit.h"
 #include "log.h"
 #include "reasoning-budget.h"
+#include "localai-fast-sample.h" // LocalAI: fast sampling
 
 #include "ggml.h"
 
@@ -124,6 +125,8 @@ struct common_sampler {
 
     // for rejection sampling; independent of the draft, or the target distribution is not preserved
     std::mt19937 rng;
+
+    localai_fast_sample lfast = {}; // LocalAI: sampling without the full candidate array
 
     void reset() {
         prev.clear();
@@ -462,6 +465,7 @@ struct common_sampler * common_sampler_init(
         /* .cur_p   = */ {},
         // mix it, the chain and the draft are seeded from this one too
         /* .rng     = */ std::mt19937(llama_sampler_get_seed(chain) ^ 0x9e3779b9u),
+        /* .lfast   = */ localai_fast_sample_init(params, model, rbudget), // LocalAI: fast sampling
     };
 
     return result;
@@ -546,6 +550,7 @@ struct common_sampler * common_sampler_clone(common_sampler * gsmpl) {
         /* .cur     = */ gsmpl->cur,
         /* .cur_p   = */ gsmpl->cur_p,
         /* .rng     = */ gsmpl->rng,
+        /* .lfast   = */ gsmpl->lfast, // LocalAI: fast sampling
     };
 }
 
@@ -567,6 +572,7 @@ void common_sampler_copy(const common_sampler * src, common_sampler * dst) {
     dst->cur_p      = src->cur_p;
     dst->cur_p.data = src->cur_p.data ? dst->cur.data() : nullptr; // re-point to dst's buffer
     dst->rng        = src->rng;
+    dst->lfast      = src->lfast; // LocalAI: fast sampling
     dst->t_total_us = src->t_total_us;
 }
 
@@ -637,7 +643,20 @@ llama_token common_sampler_sample(struct common_sampler * gsmpl, struct llama_co
     auto & chain = gsmpl->chain;
     auto & cur_p = gsmpl->cur_p; // initialized by set_logits
 
+    // LocalAI: without a grammar, a greedy chain takes the argmax of the row; a chain that starts with top-k gets the
+    // top k only, and the rest of the chain (and the grammar check after it) runs as usual
+    gsmpl->lfast.lazy_ctx = nullptr;
+    const bool grammar_on = grammar_should_apply(gsmpl);
+    if (!grammar_on && gsmpl->lfast.argmax && (id = localai_fast_sample_argmax(gsmpl->lfast, ctx, idx)) != LLAMA_TOKEN_NULL) {
+        return id;
+    }
+    const bool fast_top_k = !(grammar_first && grammar_on) && gsmpl->lfast.top_k > 0 &&
+        localai_fast_sample_top_k(gsmpl->lfast, ctx, idx, gsmpl->cur);
+    if (fast_top_k) {
+        cur_p = { gsmpl->cur.data(), gsmpl->cur.size(), -1, true };
+    } else { // LocalAI: fast sampling
     gsmpl->set_logits(ctx, idx);
+    } // LocalAI: fast sampling
 
     // Check if a backend sampler has already sampled a token in which case we
     // return that token id directly.
@@ -887,6 +906,13 @@ llama_token_data_array * common_sampler_get_candidates(struct common_sampler * g
     const auto tm = gsmpl->tm();
 
     auto * res = &gsmpl->cur_p;
+
+    // LocalAI: build the candidates the argmax skipped, as the chain would have left them
+    if (gsmpl->lfast.lazy_ctx != nullptr) {
+        gsmpl->set_logits(gsmpl->lfast.lazy_ctx, gsmpl->lfast.lazy_idx);
+        llama_sampler_apply(gsmpl->chain, res);
+        gsmpl->lfast.lazy_ctx = nullptr;
+    }
 
     if (do_sort && !res->sorted) {
         // remember the selected token before sorting
