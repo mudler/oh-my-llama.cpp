@@ -3075,6 +3075,9 @@ size_t ggml_metal_op_mul_mat_id_extra_ids(const ggml_tensor * op) {
     return ggml_type_size(GGML_TYPE_I32)*(ne20*ne21 + ne02);
 }
 
+// LocalAI: patches/0070, in ggml-metal-localai-moe.cpp
+bool ggml_metal_localai_moe_fewrow_encode(ggml_metal_library_t lib, ggml_metal_encoder_t enc, const ggml_tensor * op, ggml_metal_buffer_id bid_src0, ggml_metal_buffer_id bid_src1, ggml_metal_buffer_id bid_src2, ggml_metal_buffer_id bid_dst);
+
 static int ggml_metal_op_mul_mat_id_impl(ggml_metal_op_t ctx, int idx) {
     ggml_tensor * op = ctx->node(idx);
 
@@ -3217,6 +3220,8 @@ static int ggml_metal_op_mul_mat_id_impl(ggml_metal_op_t ctx, int idx) {
 
             ggml_metal_encoder_dispatch_threadgroups(enc, max_tiles, (ne01 + 63)/64, 1, 128, 1, 1);
         }
+    } else if (ggml_metal_localai_moe_fewrow_encode(lib, enc, op, bid_src0, bid_src1, bid_src2, bid_dst)) { // LocalAI: patches/0070
+        // LocalAI: few tokens, the tokens routed to one expert share its weight reads
     } else {
         auto pipeline = ggml_metal_library_get_pipeline_mul_mv_id(lib, op);
 
