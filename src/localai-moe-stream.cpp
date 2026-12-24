@@ -114,6 +114,46 @@ uint64_t physical_memory() {
     return 0;
 }
 
+#if defined(__linux__)
+std::string read_small_file(const char * path) {
+    std::string out;
+    if (FILE * fp = std::fopen(path, "r")) {
+        char buf[4096];
+        const size_t n = std::fread(buf, 1, sizeof(buf) - 1, fp);
+        std::fclose(fp);
+        out.assign(buf, n);
+    }
+    return out;
+}
+#endif
+
+// the memory a buffered read can use without pushing out other memory:
+// MemAvailable of /proc/meminfo (free memory plus the page cache and the other
+// memory the kernel can take back), capped by the room left under the memory
+// limit of our cgroup (v2) when it has one. 0 when not known (not Linux).
+uint64_t available_memory() {
+#if defined(__linux__)
+    const uint64_t avail = parse_mem_available(read_small_file("/proc/meminfo"));
+    uint64_t cg_max = 0;
+    uint64_t cg_cur = 0;
+    // "0::/path" is the cgroup v2 entry of /proc/self/cgroup
+    const std::string self = read_small_file("/proc/self/cgroup");
+    const size_t p = self.find("0::");
+    if (p != std::string::npos && (p == 0 || self[p - 1] == '\n')) {
+        std::string path = self.substr(p + 3);
+        path = path.substr(0, path.find('\n'));
+        const std::string dir = "/sys/fs/cgroup" + (path == "/" ? std::string() : path);
+        cg_max = parse_cgroup_bytes(read_small_file((dir + "/memory.max").c_str()));
+        if (cg_max > 0) {
+            cg_cur = parse_cgroup_bytes(read_small_file((dir + "/memory.current").c_str()));
+        }
+    }
+    return usable_memory(avail, cg_max, cg_cur);
+#else
+    return 0;
+#endif
+}
+
 // opens a second descriptor of the file that skips the page cache, -1 when not possible
 int open_direct(const llama_file * file, bool & aligned) {
     aligned = false;
@@ -478,6 +518,7 @@ struct engine {
     std::unique_ptr<io_pool> pool;
     std::map<ggml_backend_dev_t, staging> stagings;
     std::map<const llama_file *, file_entry> files;
+    uint64_t buffered_bytes = 0; // the model files read through the page cache
     stats st;
 
     ~engine() {
@@ -502,15 +543,26 @@ struct engine {
         }
         file_entry f;
         f.file = file;
-        const bool direct = choose_direct(cfg().direct, localai_stream_active(), file->size(), physical_memory());
-        if (direct) {
+        // the first read of the file, after the model and its buffers are allocated
+        const uint64_t avail = available_memory();
+        const direct_choice c = choose_direct(cfg().direct, localai_stream_active(), file->size(), physical_memory(),
+                                              avail, buffered_bytes);
+        if (c.direct) {
             f.fd_direct = open_direct(file, f.aligned);
             if (f.fd_direct < 0) {
                 LLAMA_LOG_WARN("localai_moe_stream: direct I/O is not available for a model file, reading through the page cache\n");
             }
         }
-        LLAMA_LOG_INFO("localai_moe_stream: reading %.2f GiB model file with %s, %d threads\n", file->size() / 1073741824.0,
-            f.fd_direct >= 0 ? (f.aligned ? "O_DIRECT" : "F_NOCACHE") : "buffered reads", cfg().n_threads);
+        if (f.fd_direct < 0) {
+            buffered_bytes += file->size();
+        }
+        // a warning so that the choice shows at the default verbosity: once per file
+        LLAMA_LOG_WARN("localai_moe_stream: reading %.2f GiB model file with %s, %d threads (%s %s: %.2f GiB available, "
+            "%.2f GiB read through the page cache, %.2f GiB margin)\n", file->size() / 1073741824.0,
+            f.fd_direct >= 0 ? (f.aligned ? "O_DIRECT" : "F_NOCACHE") : "buffered reads", cfg().n_threads,
+            cfg().direct == mode::automatic ? "auto," : "LLAMA_LOCALAI_MOE_STREAM_DIRECT", direct_reason_text(c.why),
+            avail / 1073741824.0, (buffered_bytes - (f.fd_direct < 0 ? file->size() : 0)) / 1073741824.0,
+            page_cache_margin / 1073741824.0);
         return files.emplace(file, f).first->second;
     }
 
