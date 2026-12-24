@@ -1070,6 +1070,10 @@ struct moe_cache_pins {
         if (model.load_mode() != LLAMA_LOAD_MODE_AUTO || model.no_host() || mappings.empty()) {
             return 0;
         }
+        // LocalAI: with the host tier the experts are read from the files on demand, pinning them would load them all (patches/0082)
+        if (model.moe_cache_host_size() > 0) {
+            return 0;
+        }
 
         auto * pin_fn   = (bool (*)(void *, size_t)) ggml_backend_reg_get_proc_address(reg, "ggml_backend_register_host_buffer");
         auto * unpin_fn = (void (*)(void *))         ggml_backend_reg_get_proc_address(reg, "ggml_backend_unregister_host_buffer");

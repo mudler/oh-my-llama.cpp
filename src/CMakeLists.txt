@@ -35,6 +35,7 @@ set(LLAMA_CORE_SOURCES
     llama-memory-recurrent.cpp
     llama-mmap.cpp
     localai-stream.cpp # LocalAI: streaming hints (patches/0061)
+    localai-moe-stream.cpp # LocalAI: MoE streaming engine (patches/0082)
     llama-model-loader.cpp
     llama-model-saver.cpp
     llama-model.cpp

@@ -10,6 +10,7 @@
 #include "llama-mmap.h"
 #include "llama-model.h"
 #include "llama-moe-cache.h"
+#include "localai-moe-stream.h" // LocalAI: MoE streaming engine (patches/0082)
 #include "llama-ext.h"
 #include "llama-sampler.h"
 #include "llama.h"
@@ -3864,7 +3865,9 @@ bool llama_context::sched_copy_experts(ggml_backend_t backend, const ggml_tensor
                 e++;
                 continue;
             }
-            if (next < e && !lctx->moe_cache->upload_experts(src, dst, next*expert_size, (e - next)*expert_size)) {
+            // LocalAI: the streaming engine reads file-backed experts (patches/0082), the others go through the upstream reader
+            if (next < e && !localai_moe_stream_defer(lctx->model, backend, src, dst, next*expert_size, (e - next)*expert_size) &&
+                !(lctx->moe_cache && lctx->moe_cache->upload_experts(src, dst, next*expert_size, (e - next)*expert_size))) {
                 ggml_backend_tensor_set_async(backend, dst, (const uint8_t *) src->data + next*expert_size, next*expert_size, (e - next)*expert_size);
             }
             e   += n;
@@ -3875,13 +3878,16 @@ bool llama_context::sched_copy_experts(ggml_backend_t backend, const ggml_tensor
         const size_t offset  = next*expert_size;
         const size_t padding = last < n_expert - 1 ? std::min<size_t>(expert_size, 512) : 0;
         const size_t size    = (last + 1 - next)*expert_size + padding;
-        if (size > 0 && !(lctx->moe_cache && lctx->moe_cache->upload_experts(src, dst, offset, size))) {
+        // LocalAI: the streaming engine reads file-backed experts (patches/0082), the others go through the upstream reader
+        if (size > 0 && !localai_moe_stream_defer(lctx->model, backend, src, dst, offset, size) &&
+            !(lctx->moe_cache && lctx->moe_cache->upload_experts(src, dst, offset, size))) {
             ggml_backend_tensor_set_async(backend, dst, (const uint8_t *) src->data + offset, offset, size);
         }
 
         first = last + 1;
     }
 
+    localai_moe_stream_flush(backend); // LocalAI: patches/0082
     if (lctx->moe_cache) {
         lctx->moe_cache->flush_uploads(backend);
     }
