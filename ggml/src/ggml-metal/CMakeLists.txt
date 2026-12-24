@@ -12,6 +12,7 @@ ggml_add_backend_library(ggml-metal
                          ggml-metal-fusion.cpp
                          ggml-metal-ops.cpp
                          ggml-metal-tuning.cpp
+                         ggml-metal-localai-fa.cpp # LocalAI: patches/0071
                          ggml-metal-localai-moe.cpp # LocalAI: patches/0070
                         )
 
@@ -75,6 +76,7 @@ set(METALLIB_KERNEL_SOURCES
     kernels/argsort.metal
     kernels/pool.metal
     kernels/misc.metal
+    kernels/localai_fa_gqa.metal # LocalAI: patches/0071
     kernels/localai_moe_fewrow.metal # LocalAI: patches/0070
 )
 

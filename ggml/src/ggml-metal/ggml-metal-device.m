@@ -151,6 +151,7 @@ int ggml_metal_pipeline_max_theads_per_threadgroup(struct ggml_metal_pipeline_wi
     X(UPSCALE,         upscale)        \
     X(ARGSORT,         argsort)        \
     X(POOL,            pool)           \
+    X(LOCALAI_FA_GQA,  localai_fa_gqa) /* LocalAI: patches/0071 */ \
     X(LOCALAI_MOE_FEWROW, localai_moe_fewrow) /* LocalAI: patches/0070 */ \
     X(MISC,            misc)
 

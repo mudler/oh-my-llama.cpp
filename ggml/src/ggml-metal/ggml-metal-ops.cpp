@@ -3342,6 +3342,9 @@ int ggml_metal_op_add_id(ggml_metal_op_t ctx, int idx) {
     return 1;
 }
 
+// LocalAI: patches/0071, in ggml-metal-localai-fa.cpp
+void ggml_metal_localai_fa_gqa(ggml_metal_library_t lib, const ggml_tensor * op, bool has_mask, bool has_sinks, bool has_bias, bool has_scap, bool has_kvpad, bool has_sparse_or_rows, bool use_kv_f16, int nsg, int nwg, size_t max_smem, ggml_metal_pipeline_with_params & pipeline, int & tg0, int & tg1, size_t & smem);
+
 bool ggml_metal_op_flash_attn_ext_use_vec(const ggml_tensor * op) {
     assert(op->op == GGML_OP_FLASH_ATTN_EXT);
 
@@ -4484,6 +4487,12 @@ int ggml_metal_op_flash_attn_ext(ggml_metal_op_t ctx, int idx) {
 
         auto pipeline = ggml_metal_library_get_pipeline_flash_attn_ext_vec(lib, op, has_mask, has_sinks, has_bias, has_scap, has_kvpad, use_sparse, has_rows, nqptg, cfg.NE, nsg, nwg, kv_type, ns10, ns20);
 
+        // LocalAI: patches/0071 may swap in the GQA kernel - same buffers, nsg and nwg, its own pipeline, grid and threadgroup memory
+        int    localai_tg0  = (ne01 + nqptg - 1)/nqptg; // LocalAI
+        int    localai_tg1  = (ne02 + nhptg - 1)/nhptg; // LocalAI
+        size_t localai_smem = fa_vec_smem(nsg, nqptg);  // LocalAI
+        ggml_metal_localai_fa_gqa(lib, op, has_mask, has_sinks, has_bias, has_scap, has_kvpad, use_sparse || has_rows, dequant_kv, nsg, nwg, props_dev->max_theadgroup_memory_size, pipeline, localai_tg0, localai_tg1, localai_smem); // LocalAI
+
         GGML_ASSERT(nsg*32 <= ggml_metal_pipeline_max_theads_per_threadgroup(pipeline));
 
         ggml_metal_encoder_set_pipeline(enc, pipeline);
@@ -4495,7 +4504,7 @@ int ggml_metal_op_flash_attn_ext(ggml_metal_op_t ctx, int idx) {
         ggml_metal_encoder_set_buffer  (enc, bid_src4, 5);
         ggml_metal_encoder_set_buffer  (enc, use_sparse ? bid_idx : (has_rows ? ggml_metal_get_buffer_id(kv_rows) : bid_src0), 8);
 
-        const size_t smem = fa_vec_smem(nsg, nqptg);
+        const size_t smem = localai_smem; // LocalAI: upstream fa_vec_smem(nsg, nqptg)
 
         GGML_ASSERT(smem <= props_dev->max_theadgroup_memory_size);
 
@@ -4506,7 +4515,7 @@ int ggml_metal_op_flash_attn_ext(ggml_metal_op_t ctx, int idx) {
 
             ggml_metal_encoder_set_threadgroup_memory_size(enc, smem, 0);
 
-            ggml_metal_encoder_dispatch_threadgroups(enc, (ne01 + nqptg - 1)/nqptg, (ne02 + nhptg - 1)/nhptg, ne03*nwg, 32, nsg, 1);
+            ggml_metal_encoder_dispatch_threadgroups(enc, localai_tg0, localai_tg1, ne03*nwg, 32, nsg, 1); // LocalAI: upstream grid in localai_tg0/1
         } else {
             // sanity checks
             assert(ggml_metal_op_flash_attn_ext_extra_tmp(op) != 0);
@@ -4519,7 +4528,7 @@ int ggml_metal_op_flash_attn_ext(ggml_metal_op_t ctx, int idx) {
             ggml_metal_encoder_set_buffer(enc, bid_tmp, 7);
 
             ggml_metal_encoder_set_threadgroup_memory_size(enc, smem, 0);
-            ggml_metal_encoder_dispatch_threadgroups(enc, (ne01 + nqptg - 1)/nqptg, (ne02 + nhptg - 1)/nhptg, ne03*nwg, 32, nsg, 1);
+            ggml_metal_encoder_dispatch_threadgroups(enc, localai_tg0, localai_tg1, ne03*nwg, 32, nsg, 1); // LocalAI: upstream grid in localai_tg0/1
 
             // sync the 2 kernels
             ggml_metal_op_concurrency_reset(ctx);
