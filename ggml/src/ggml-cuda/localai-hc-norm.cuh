@@ -52,6 +52,19 @@ static inline bool localai_hc_post_enabled(const int device) {
     return mode != 0 && localai_hc_norm_enabled(device);
 }
 
+// LocalAI 0117: the gate matmul of the mix (w_up) inside the DSV4_HC_PRE. LLAMA_LOCALAI_HC_GATE, read once: unset = the policy of
+// the norm fusion switch, 0 = the matmul writes the gate and the DSV4_HC_PRE reads it, 1 = on wherever the norm fusion runs.
+static inline bool localai_hc_gate_enabled(const int device) {
+    static const int mode = [] {
+        const char * env = getenv("LLAMA_LOCALAI_HC_GATE");
+        return env != nullptr ? (atoi(env) != 0 ? 1 : 0) : -1;
+    }();
+    return mode != 0 && localai_hc_norm_enabled(device);
+}
+
+// the MUL_MAT node of the gate: quantise its input into a buffer of the context and write no gate
+bool ggml_cuda_hc_norm_gate_mul_mat(ggml_backend_cuda_context & ctx, const ggml_tensor * src0, const ggml_tensor * src1, ggml_tensor * dst);
+
 // at node post_idx (a DSV4_HC_POST) followed by the RMS_NORM and MUL of the next mix: run the three in one kernel; returns
 // the number of nodes after post_idx that it consumed, 0 for none. gate_scale_in/out: the fused [SCALE ->] SIGMOID -> SCALE chain
 int ggml_cuda_try_fuse_hc_post_norm(ggml_backend_cuda_context * cuda_ctx, ggml_cgraph * cgraph, int post_idx,

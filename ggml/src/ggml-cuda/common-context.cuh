@@ -196,6 +196,12 @@ struct ggml_cuda_hc_norm_state {
     bool                q8_ready = false;
     const void *        q8       = nullptr;
     const float *       scales   = nullptr; // null: the row scales are in mul->data
+    // LocalAI 0117: the gate matmul of the mix (w_up, Q8_0, 256 columns) is not run: its input is quantised into a buffer of the
+    // context and the DSV4_HC_PRE computes the gate dot products itself
+    const ggml_tensor * gate_mm  = nullptr; // the MUL_MAT node to skip
+    const ggml_tensor * gate_w   = nullptr; // its weight
+    bool                gate_q   = false;   // the input was quantised
+    int64_t             gate_nb1 = 0;
 };
 
 struct ggml_backend_cuda_context {
@@ -207,6 +213,8 @@ struct ggml_backend_cuda_context {
     size_t  hc_post_q8_size     = 0;
     float * hc_post_scales      = nullptr;
     size_t  hc_post_scales_size = 0;
+    void *  hc_gate_q8          = nullptr; // LocalAI 0117: q8_1 blocks of the gate input
+    size_t  hc_gate_q8_size     = 0;
     cudaEvent_t copy_event = nullptr;
 
     cudaStream_t streams[GGML_CUDA_MAX_DEVICES][GGML_CUDA_MAX_STREAMS] = {};

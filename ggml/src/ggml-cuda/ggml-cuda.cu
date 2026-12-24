@@ -1031,10 +1031,11 @@ ggml_backend_cuda_context::~ggml_backend_cuda_context() {
         CUDA_CHECK(cudaEventDestroy(copy_event));
     }
     // LocalAI 0116: buffers of the fused hc_post and norm
-    if (hc_post_q8 != nullptr || hc_post_scales != nullptr) {
+    if (hc_post_q8 != nullptr || hc_post_scales != nullptr || hc_gate_q8 != nullptr) {
         ggml_cuda_set_device(device);
         CUDA_CHECK(cudaFree(hc_post_q8));
         CUDA_CHECK(cudaFree(hc_post_scales));
+        CUDA_CHECK(cudaFree(hc_gate_q8));
     }
     for (int i = 0; i < GGML_CUDA_MAX_DEVICES; ++i) {
         for (int j = 0; j < GGML_CUDA_MAX_STREAMS; ++j) {
