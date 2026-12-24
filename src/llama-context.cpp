@@ -731,6 +731,7 @@ llama_context::llama_context(
 llama_context::~llama_context() {
     // wait for any pending asynchronous copies into the output buffers before they are freed
     synchronize();
+    localai_moe_stream_drain(); // LocalAI: stop reading ahead into this model's experts (patches/0084)
 
     // the MoE cache reads its counters from the devices
     moe_cache.reset();

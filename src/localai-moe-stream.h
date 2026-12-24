@@ -45,3 +45,13 @@ bool localai_moe_stream_defer(const llama_model & model, ggml_backend_t backend,
 // Reads the ranges taken by localai_moe_stream_defer() since the last flush
 // and queues their upload on backend. Returns once the uploads are queued.
 void localai_moe_stream_flush(ggml_backend_t backend);
+
+// patches/0084: waits for the reads of the next layer's experts and forgets the
+// prefetch slots. Called when a context is freed: the model may go next.
+// Switch: LLAMA_LOCALAI_MOE_PREFETCH (auto|on|off).
+void localai_moe_stream_drain(void);
+
+// patches/0084: the memory the prefetch slots may take (LLAMA_LOCALAI_MOE_PREFETCH_MIB),
+// 0 when the read-ahead is off. fit_stream takes it from the tiers of the MoE cache.
+LLAMA_API size_t localai_moe_stream_prefetch_bytes(void);
+LLAMA_API void   localai_moe_stream_set_prefetch_bytes(size_t n);

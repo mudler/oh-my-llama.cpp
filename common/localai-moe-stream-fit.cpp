@@ -345,6 +345,22 @@ bool localai_moe_stream_fit(common_params & params, llama_model_params & mparams
         apply(dev_tier, b);
     }
 
+    // patches/0084: the prefetch slots come out of the device tier, so the memory stays as fitted
+    // (the tier fit_auto reserved included: on Apple silicon 16 GB a 3712 MiB tier with 384 MiB
+    // of slots read prompts 1.14x to 1.21x faster than a 4096 MiB tier without)
+    std::string pf_reason;
+    if (const int64_t pf = int64_t(localai_moe_stream_prefetch_bytes()); pf > 0 && u.n_dev == 1) {
+        const int64_t t = dev_tier - pf;
+        if (t >= lms::min_device_tier(f)) {
+            dev_tier = t;
+            apply(dev_tier, b);
+            pf_reason = ", prompt read-ahead " + std::to_string(pf / lms::MiB) + " MiB";
+        } else {
+            localai_moe_stream_set_prefetch_bytes(0);
+            pf_reason = ", prompt read-ahead off (no room in the device tier)";
+        }
+    }
+
     params.n_batch  = (int32_t) cparams.n_batch;
     params.n_ubatch = (int32_t) cparams.n_ubatch;
 
@@ -353,7 +369,8 @@ bool localai_moe_stream_fit(common_params & params, llama_model_params & mparams
     r.n_ubatch           = (int32_t) cparams.n_ubatch;
     r.reasons.push_back("experts stay in the model file: host tier " + std::to_string(r.moe_cache_host_mib) + " MiB (" + host.reason +
         "), device tier " + std::to_string(int64_t(cparams.moe_cache_size) / lms::MiB) + " MiB" +
-        (params.n_ubatch != saved_ubatch || params.n_batch != saved_batch ? ", prompt ubatch " + std::to_string(params.n_ubatch) : std::string()));
+        (params.n_ubatch != saved_ubatch || params.n_batch != saved_batch ? ", prompt ubatch " + std::to_string(params.n_ubatch) : std::string()) +
+        pf_reason);
     LOG_INF("%s: %s\n", __func__, r.reasons.back().c_str());
     return true;
 }
