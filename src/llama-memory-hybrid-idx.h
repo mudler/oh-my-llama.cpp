@@ -119,6 +119,16 @@ public:
     }
 
     const stale_pos_t & mem_idx_stale_get() const { return mem_idx_stale; }
+
+    // LocalAI: kpool_reuse (patch 0253). The two work vectors of the pool state of a batch context, and the
+    // generation their entries were written under. A batch context takes them when it builds its pool state and
+    // gives them back when it ends, so a decode does not allocate and clear one entry per cache cell.
+    struct kpool_scratch {
+        std::vector<uint32_t> is_new;
+        std::vector<uint32_t> rep_gen;
+        uint32_t generation = 0;
+    };
+    kpool_scratch kpool_spare;
     void mem_idx_stale_clear() { mem_idx_stale.fill(POS_CLEAN); }
 
 private:
