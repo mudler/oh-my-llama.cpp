@@ -18,6 +18,7 @@
 #include "llama-memory-recurrent.h"
 
 #include <cassert>
+#include <cstdlib>
 #include <cmath>
 #include <algorithm>
 #include <array>
@@ -2875,6 +2876,17 @@ ggml_tensor * llm_graph_context::build_moe_ffn(
     return moe_out;
 }
 
+// LocalAI 0137: upstream pins the mixed-batch embedding path to the CPU when the token lookup runs there, so that the
+// splits do not change with the batch contents. On a model that runs on the GPU this adds a CPU split with a copy to
+// every decode step, about 8% of decode speed on Qwen4-35B-A3B. Off unless LLAMA_LOCALAI_MIXED_CPU_PIN=1.
+static bool llama_localai_mixed_cpu_pin() {
+    static const bool on = [] {
+        const char * s = std::getenv("LLAMA_LOCALAI_MIXED_CPU_PIN");
+        return s != nullptr && std::atoi(s) != 0;
+    }();
+    return on;
+}
+
 // input embeddings with optional lora
 ggml_tensor * llm_graph_context::build_inp_embd(ggml_tensor * tok_embd, float tok_scale) const {
     const int64_t n_embd_inp = hparams.n_embd_inp();
@@ -3038,7 +3050,7 @@ ggml_tensor * llm_graph_context::build_inp_embd(ggml_tensor * tok_embd, float to
         } else {
             ggml_tensor * embd_dup = ggml_dup(ctx0, inp->mixed_embd);
             inps[2] = ggml_set_rows(ctx0, embd_dup, embd_mixed, inp->mixed_slots);
-            if (tok_no_mm && backend_cpu && backend_tok == backend_cpu) {
+            if (llama_localai_mixed_cpu_pin() && tok_no_mm && backend_cpu && backend_tok == backend_cpu) { // LocalAI 0137
                 // keep the same splits as the token path to avoid a graph reallocation
                 ggml_backend_sched_set_tensor_backend(sched, embd_dup, backend_cpu);
                 ggml_backend_sched_set_tensor_backend(sched, inps[2], backend_cpu);
