@@ -6,6 +6,8 @@
 #include "convert.cuh"
 #include "mma.cuh"
 #include "localai-gdn-mma.cuh" // LocalAI: 0107
+#include "localai-gdn-ninfer.cuh" // LocalAI: 0128
+#include <type_traits> // LocalAI: 0128
 
 #include <climits>
 #include <mutex>
@@ -442,11 +444,12 @@ enum class gdn_path {
     slice32_one_block,
     slice32_two_blocks,
     slice64,
-    whole_head
+    whole_head,
+    ninfer  // LocalAI: 0128
 };
 
 template <typename T>
-static gdn_path select_gdn_mma_path(int device, const ggml_cuda_gdn_mma_args<T> & a) {
+static gdn_path select_gdn_mma_path(int device, const ggml_cuda_gdn_mma_args<T> & a, bool allow_ninfer = true) {
     GGML_ASSERT(device >= 0 && device < GGML_CUDA_MAX_DEVICES);
     if (!a.eligible || a.H_k != 16 || (a.H != 16 && a.H != 32 && a.H != 48 && a.H != 64) || a.n_tokens < 64 ||
         a.n_tokens > INT64_MAX - 32 || a.rq3 <= 0 || a.n_seqs <= 0 || a.n_seqs > INT_MAX / (a.H * 4)) {
@@ -480,6 +483,14 @@ static gdn_path select_gdn_mma_path(int device, const ggml_cuda_gdn_mma_args<T> 
     // Enable only architectures benchmarked for this schedule. MMA support alone does not imply a speedup.
     // LocalAI: add the measured SM80 and Jetson devices; 0 is upstream, none turns the kernel off.
     const int mode = localai_gdn_mma_mode();
+    // LocalAI: 0128. The NInfer kernels replace the three kernels below when their switch is on.
+    if constexpr (std::is_same_v<T, float>) { // the kernels read F32 q, k and v
+        if (allow_ninfer && mode != 0 && mode != 2 && localai_gdn_ninfer_enabled(device) && localai_gdn_ninfer_shape_ok(a)) {
+            return gdn_path::ninfer;
+        }
+    } else {
+        GGML_UNUSED(allow_ninfer);
+    }
     const bool extra = mode != 0 && localai_gdn_mma_extra_device(device);
     if (mode == 2 || !ampere_mma_available(info.cc) ||
         (info.cc != GGML_CUDA_CC_AMPERE_GA10X && info.cc != GGML_CUDA_CC_ADA_LOVELACE &&
@@ -510,7 +521,16 @@ bool ggml_cuda_gdn_mma_launch(int device, const ggml_cuda_gdn_mma_args<T> & a, c
     if (!a.state_out) {
         return false;
     }
-    const auto path = select_gdn_mma_path(device, a);
+    auto path = select_gdn_mma_path(device, a);
+    if (path == gdn_path::ninfer) {
+        // LocalAI: 0128. Fall back to the upstream kernels when the workspace is unavailable.
+        if constexpr (std::is_same_v<T, float>) {
+            if (localai_gdn_ninfer_launch(device, a, stream)) {
+                return true;
+            }
+        }
+        path = select_gdn_mma_path(device, a, false);
+    }
     if (path == gdn_path::ar) {
         return false;
     }

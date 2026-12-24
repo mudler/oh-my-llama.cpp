@@ -8,6 +8,7 @@
 #include "localai-direct-pack.cuh"      // 0114
 #include "localai-ssm-conv-policy.cuh"   // 0109
 #include "localai-gdn-mma.cuh"       // 0107
+#include "localai-gdn-ninfer.cuh"    // 0128
 #include "localai-hc-norm.cuh"           // 0097
 #include "localai-glue.cuh"             // 0125
 #include "localai-li-small-tile.cuh"     // 0096
@@ -179,6 +180,10 @@ const char * ggml_backend_cuda_localai_patch_report(void) {
                 localai_report_switch(out, first, "localai_gdn_mma",
                     (!standard && !extra) || !ampere_mma_available(cc) ? "not_used" : enabled ? "on" : "off");
             }
+
+            // 0128: the chunked GDN kernels of NInfer. Only 16 q/k heads and 32 value heads qualify.
+            localai_report_switch(out, first, "localai_gdn_ninfer",
+                !localai_gdn_ninfer_hw_ok(id) ? "not_used" : localai_gdn_ninfer_enabled(id) ? "on" : "off");
 
             // 0096: the small-batch tile of the 4-head lightning indexer; the automatic choice runs it on GB10 and Thor.
             localai_report_switch(out, first, "localai_li_small_tile",
