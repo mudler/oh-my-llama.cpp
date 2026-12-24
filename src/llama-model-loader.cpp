@@ -5,6 +5,7 @@
 #include "gguf.h"
 #include "llama-hparams.h"
 #include "llama.h"
+#include "localai-page-cache.h" // LocalAI: drop the page cache after a buffered load (patches/0020)
 
 #include <algorithm>
 #include <array>
@@ -1868,6 +1869,8 @@ bool llama_model_loader::load_all_data(
         });
     }
 
+    const bool localai_drop_cache = !use_mmap && localai_page_cache_drop_enabled() && localai_page_cache_unified(bufs); // LocalAI: patches/0020
+
     // staging buffer for non-host buffers without async uploads, reused because a fresh allocation per tensor page faults on every load
     // allocated from the CPU buffer type, which uses vm_allocate on Apple platforms, so freeing it returns its pages to the OS right away
     ggml_backend_buffer_ptr read_buf;
@@ -2020,7 +2023,17 @@ bool llama_model_loader::load_all_data(
             }
         }
 
+        if (localai_drop_cache && !from_mapping) { // LocalAI: the tensor has its own memory now (patches/0020)
+            localai_page_cache_drop(*files.at(weight->idx), weight->offs, n_size);
+        }
+
         size_done += n_size;
+    }
+
+    if (localai_drop_cache) { // LocalAI: read-ahead brought back pages of tensors released before (patches/0020)
+        for (const auto & file : files) {
+            localai_page_cache_drop(*file, 0, 0);
+        }
     }
 
     // free temporary resources used for async uploads
