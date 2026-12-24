@@ -1329,6 +1329,7 @@ static void mul_mat_vec_q_moe_launch(
 
 #include "localai-mmvq-moe-group.cuh" // LocalAI: MUL_MAT_ID for 2-8 tokens reads each expert once (0016)
 #include "localai-mmvq-geom-launch.cuh" // LocalAI: Thor launch geometry (0026)
+#include "localai-mmvq-nvfp4-geom.cuh" // LocalAI: one warp per row for NVFP4 experts (0149)
 
 template <ggml_type type>
 static void mul_mat_vec_q_switch_ncols_dst(
@@ -1434,6 +1435,13 @@ static void mul_mat_vec_q_switch_ncols_dst(
             stride_channel_x, stride_channel_y, stride_channel_dst,
             ncols_dst, ids_stride, warp_size, nchannels_dst, stream);
         return;
+    }
+
+    if (type_dst == GGML_TYPE_F32 && localai_nvfp4_geom_launch<type>(vx, vy, ids, fusion, (float *) dst, ncols_x, nchannels_y_fd, nrows_x, stride_row_x, stride_col_y, // LocalAI: one warp per row (0149)
+            stride_col_dst, channel_ratio_fd, stride_channel_x, stride_channel_y, stride_channel_dst, sample_ratio_fd, // LocalAI
+            stride_sample_x, stride_sample_y, stride_sample_dst, ids_stride, nchannels_dst, nsamples_dst, ncols_dst, // LocalAI
+            device, warp_size, stream)) { // LocalAI
+        return; // LocalAI
     }
 
     if (type_dst == GGML_TYPE_F32 && localai_mmvq_geom_launch<type>(vx, vy, ids, fusion, (float *) dst, ncols_x, nchannels_y_fd, nrows_x, stride_row_x, stride_col_y, // LocalAI: Thor geometry (0026)
