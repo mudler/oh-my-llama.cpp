@@ -13,6 +13,9 @@ static_assert(MATRIX_ROW_PADDING % (4*CUDA_QUANTIZE_BLOCK_SIZE_MMQ) == 0, "Risk 
 
 // x holds the src1 values, type_src1 is GGML_TYPE_F32 or GGML_TYPE_BF16
 
+// LocalAI: 0125
+mmq_q8_1_ds_layout mmq_get_q8_1_ds_layout(const ggml_type type_x, const int cc);
+
 void quantize_row_q8_1_cuda(
         const void * x, ggml_type type_src1, void * vy,
         int64_t ne00, int64_t s01, int64_t s02, int64_t s03,

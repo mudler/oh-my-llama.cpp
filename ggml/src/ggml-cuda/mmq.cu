@@ -2,6 +2,7 @@
 #include "common-context.cuh"
 #include "mmq-config.cuh"
 #include "localai-hc-norm.cuh"
+#include "localai-glue.cuh" // LocalAI 0125
 #include "localai-rdna35-q6k.cuh" // LocalAI: patch 0040
 #include "localai-moe-group-range.cuh" // LocalAI: patch 0121
 #include "quantize.cuh"
@@ -350,6 +351,9 @@ bool ggml_cuda_mul_mat_q(
 
     const int64_t ne10_padded = GGML_PAD(ne10, MATRIX_ROW_PADDING);
 
+    // LocalAI 0125: the q8_1 image of src1 that a producer kernel wrote (ids = nullptr only)
+    const void * glue_q8 = (!ids && ctx.glue_q8 != nullptr && ctx.glue_src1 == src1) ? ctx.glue_q8 : nullptr;
+
     const int64_t s01 = src0->nb[1] / ts_src0;
     const int64_t s1  =  dst->nb[1] / ts_dst;
     const int64_t s02 = src0->nb[2] / ts_src0;
@@ -408,6 +412,7 @@ bool ggml_cuda_mul_mat_q(
         const size_t nbytes_src1_q8_1 = ne13*ne12 * ne11*ne10_padded * y_block_size/y_values_per_block + src1_q8_1_padding;
         ggml_cuda_pool_alloc<char> src1_q8_1(ctx.pool(), nbytes_src1_q8_1);
         ggml_cuda_pool_alloc<float> src1_scale(ctx.pool());
+        const void * keep_q8 = nullptr; // LocalAI 0125
         if (src0->type == GGML_TYPE_NVFP4 && use_native_fp4) {
             src1_scale.alloc(ne13*ne12*ne11 + J_best-1); // Needs to be padded for unconditional memory access.
         }
@@ -419,6 +424,9 @@ bool ggml_cuda_mul_mat_q(
             if (hc_norm && hc_norm->q8_ready) {
                 // LocalAI 0116: the hc_post kernel before the norm quantised the stream already
                 GGML_ASSERT(!use_native_fp4 && ne12 == 1 && ne13 == 1 && ne10 == ne10_padded);
+            } else if (glue_q8 != nullptr) {
+                // LocalAI 0125: the kernel that made src1 wrote its q8_1 blocks
+                GGML_ASSERT(!hc_norm && !use_native_fp4 && ne12 == 1 && ne13 == 1 && ne10 == ne10_padded);
             } else if (hc_norm) {
                 // LocalAI 0097: the row scale, the norm weight and the q8_1 quantiser in one kernel
                 GGML_ASSERT(!use_native_fp4 && ne12 == 1 && ne13 == 1 && ne10 == ne10_padded);
@@ -430,6 +438,29 @@ bool ggml_cuda_mul_mat_q(
                 quantize_mmq_fp4_cuda(src1->data, src1->type, nullptr, src1_q8_1.get(), src1_scale.ptr, src0->type, use_aligned_float8, ne10, s11, s12, s13, ne10_padded,
                                         ne11, ne12, ne13, stream);
 
+            } else if (localai_q8_reuse_enabled(ctx.device) && ne11 >= 32 && ne12 == 1 && ne13 == 1 && ne10 == ne10_padded && src1->type == GGML_TYPE_F32 &&
+                    !localai_q8_capturing(stream)) {
+                // LocalAI 0125: quantise into the buffer of the context, or take the image of the last matmul that read this tensor
+                ggml_cuda_q8_keep & k = ctx.q8_keep;
+                const int layout = (int) mmq_get_q8_1_ds_layout(src0->type, cc);
+                if (!(k.valid && k.src1 == src1 && k.data == src1->data && k.ne10 == ne10 && k.ne11 == ne11 && k.nb1 == src1->nb[1] && k.layout == layout)) {
+                    // the padding of a tile depends on the weight type: leave room for the largest
+                    const size_t need = ne11*ne10_padded * y_block_size/y_values_per_block + 65536;
+                    if (k.size < need) {
+                        ggml_cuda_set_device(id);
+                        if (k.buf != nullptr) {
+                            CUDA_CHECK(cudaFree(k.buf));
+                            k.buf = nullptr;
+                            k.size = 0;
+                        }
+                        CUDA_CHECK(cudaMalloc(&k.buf, need + need/4));
+                        k.size = need + need/4;
+                    }
+                    quantize_mmq_q8_1_cuda(src1->data, src1->type, nullptr, k.buf, src0->type, ne10, s11, s12, s13, ne10_padded,
+                                           ne11, ne12, ne13, stream);
+                    k.valid = true; k.src1 = src1; k.data = src1->data; k.ne10 = ne10; k.ne11 = ne11; k.nb1 = src1->nb[1]; k.layout = layout;
+                }
+                keep_q8 = k.buf;
             } else {
                 quantize_mmq_q8_1_cuda(src1->data, src1->type, nullptr, src1_q8_1.get(), src0->type, ne10, s11, s12, s13, ne10_padded,
                                        ne11, ne12, ne13, stream);
@@ -444,7 +475,7 @@ bool ggml_cuda_mul_mat_q(
         const int64_t s13 = ne12*s12;
 
         const mmq_args args = {
-            src0_d, src0->type, (const int *) (hc_norm && hc_norm->q8_ready ? hc_norm->q8 : (const void *) src1_q8_1.ptr), nullptr, nullptr, dst_d, dst->type,
+            src0_d, src0->type, (const int *) (hc_norm && hc_norm->q8_ready ? hc_norm->q8 : glue_q8 ? glue_q8 : keep_q8 ? keep_q8 : (const void *) src1_q8_1.ptr), nullptr, nullptr, dst_d, dst->type,
             src0->type == GGML_TYPE_NVFP4 && use_native_fp4 ? src1_scale.ptr : nullptr,
             ne00, ne01, ne1, s01, ne11, s1,
             ne02, ne12, s02, s12, s2,
@@ -471,7 +502,7 @@ bool ggml_cuda_mul_mat_q(
         const size_t packed = ne_get_rows * (512/QK8_1_MMQ) * sizeof(block_q8_1_mmq);
         direct_pack = config.I == 128 && config.nthreads == 256 && shared >= (64 + 64*68)*sizeof(float) &&
             shared <= ggml_cuda_info().devices[id].smpb && packed + src1_q8_1_padding <= ggml_nbytes(dst) &&
-            mmq_get_q8_1_ds_layout(GGML_TYPE_Q5_K) == MMQ_Q8_1_DS_LAYOUT_DS4 &&
+            mmq_get_q8_1_ds_layout(GGML_TYPE_Q5_K, cc) == MMQ_Q8_1_DS_LAYOUT_DS4 &&
             ggml_cuda_mmq_get_J_best(GGML_TYPE_Q5_K, 64, false, cc, smpbo, GGML_PREC_Q8) == 64;
     }
 #else

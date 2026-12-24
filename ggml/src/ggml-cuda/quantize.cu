@@ -13,7 +13,8 @@
 struct alignas(4) mmq_i8x4 { int8_t x, y, z, w; };
 static_assert(sizeof(mmq_i8x4) == 4);
 
-static mmq_q8_1_ds_layout mmq_get_q8_1_ds_layout(const ggml_type type_x, const int cc) {
+// LocalAI: 0125. Not static: localai-glue.cu and mmq.cu read the layout of a weight type.
+mmq_q8_1_ds_layout mmq_get_q8_1_ds_layout(const ggml_type type_x, const int cc) {
     switch (type_x) {
         case GGML_TYPE_Q1_0:
         case GGML_TYPE_Q2_0:

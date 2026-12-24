@@ -9,6 +9,7 @@
 #include "localai-ssm-conv-policy.cuh"   // 0109
 #include "localai-gdn-mma.cuh"       // 0107
 #include "localai-hc-norm.cuh"           // 0097
+#include "localai-glue.cuh"             // 0125
 #include "localai-li-small-tile.cuh"     // 0096
 #include "localai-fa-ncols2.cuh"      // 0012
 #include "localai-pdl-stage.cuh"      // 0014
@@ -186,6 +187,11 @@ const char * ggml_backend_cuda_localai_patch_report(void) {
             // 0097: the norm of the hyper-connection mix without the normalised stream; the automatic choice runs it on GB10 and Thor.
             localai_report_switch(out, first, "localai_hc_norm",
                 !localai_hc_norm_supported(cc) ? "not_used" : localai_hc_norm_enabled(id) ? "on" : "off");
+
+            // 0125: the closing norm of a GDN layer, the output gate of a full-attention layer and the kept q8_1 image of a matmul input,
+            // each folded into the quantiser of the next matmul; one switch, the automatic choice runs it on GB10 and Thor.
+            localai_report_switch(out, first, "localai_glue",
+                !GGML_CUDA_CC_IS_NVIDIA(cc) ? "not_used" : localai_gdn_close_enabled(id) ? "on" : "off");
 
             // 0092: NVIDIA with MMA (Turing and newer), the same test as the fused write-back; on unless switched off.
             {

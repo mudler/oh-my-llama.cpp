@@ -542,7 +542,7 @@ static bool localai_hc_norm_match(const ggml_backend_cuda_context * ctx, const g
     if (src1->type != GGML_TYPE_F32 || mmn->type != GGML_TYPE_F32 || src0->ne[2] != 1 || src0->ne[3] != 1 ||
             src1->ne[0] != hc*ncols || src1->ne[1] != T || src1->ne[2] != 1 || src1->ne[3] != 1 ||
             ggml_get_src_scale(mmn, 0) != nullptr || !ggml_is_quantized(src0->type) ||
-            mmq_get_q8_1_ds_layout(src0->type) != MMQ_Q8_1_DS_LAYOUT_D4) {
+            mmq_get_q8_1_ds_layout(src0->type, ggml_cuda_info().devices[ctx->device].cc) != MMQ_Q8_1_DS_LAYOUT_D4) {
         return false;
     }
     // a temporary weight would need its padding cleared, as ggml_cuda_mul_mat_q does; leave it to the unfused path
@@ -654,7 +654,7 @@ static int localai_hc_gate_match(const ggml_backend_cuda_context * ctx, const gg
             ggml_cuda_should_use_mmvq(src0->type, cc, T) ||
             !ggml_cuda_should_use_mmq(src0->type, cc, T, 0) ||
             ggml_cuda_mmq_get_prec_src1(src0->type, ggml_prec_get_src(g, 1), cc) == GGML_PREC_Q4 ||
-            mmq_get_q8_1_ds_layout(src0->type) != MMQ_Q8_1_DS_LAYOUT_D4) {
+            mmq_get_q8_1_ds_layout(src0->type, ggml_cuda_info().devices[ctx->device].cc) != MMQ_Q8_1_DS_LAYOUT_D4) {
         return -1;
     }
     return mm_idx;

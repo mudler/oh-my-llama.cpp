@@ -204,10 +204,28 @@ struct ggml_cuda_hc_norm_state {
     int64_t             gate_nb1 = 0;
 };
 
+// LocalAI 0125: the q8_1 image of the last F32 input that an MMQ matmul quantised in this evaluation, kept for the next matmul that
+// reads the same tensor (a GDN layer reads its input in two matmuls, a full-attention layer in three, the shared expert in two)
+struct ggml_cuda_q8_keep {
+    bool                valid = false;
+    const ggml_tensor * src1  = nullptr;
+    const void *        data  = nullptr;
+    int64_t             ne10  = 0;
+    int64_t             ne11  = 0;
+    size_t              nb1   = 0;
+    int                 layout = -1;
+    void *              buf   = nullptr;
+    size_t              size  = 0;
+};
+
 struct ggml_backend_cuda_context {
     int device;
     std::string name;
     ggml_cuda_hc_norm_state hc_norm;
+    // LocalAI 0125: the q8_1 image of glue_src1 was written by a producer kernel, the MMQ matmul that reads it does not quantise
+    ggml_cuda_q8_keep q8_keep; // LocalAI 0125
+    const ggml_tensor * glue_src1 = nullptr;
+    const void *        glue_q8   = nullptr;
     // LocalAI 0116: buffers of the fused hc_post and norm (q8_1 blocks, row scales), grown when a larger batch arrives
     void *  hc_post_q8          = nullptr;
     size_t  hc_post_q8_size     = 0;

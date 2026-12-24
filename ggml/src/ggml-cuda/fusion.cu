@@ -5,6 +5,7 @@
 #include "binbcast.cuh"
 #include "dsv4-hc.cuh"
 #include "localai-hc-norm.cuh"
+#include "localai-glue.cuh" // 0125
 #include "fp8.cuh"
 #include "gated_delta_net.cuh"
 #include "inkling2.cuh"
@@ -2087,11 +2088,20 @@ int ggml_cuda_try_fuse(ggml_backend_cuda_context * cuda_ctx, ggml_cgraph * cgrap
         }
     }
 
+    if (node->op == GGML_OP_CONT) {
+        if (int n = ggml_cuda_try_fuse_attn_gate(cuda_ctx, cgraph, i)) { // LocalAI 0125
+            return n;
+        }
+    }
+
     if (node->op == GGML_OP_RMS_NORM) {
         if (int n = ggml_cuda_try_fuse_hc_norm(cuda_ctx, cgraph, i)) {
             return n;
         }
         if (int n = ggml_cuda_try_fuse_gdn_prologue(cuda_ctx, cgraph, i)) {
+            return n;
+        }
+        if (int n = ggml_cuda_try_fuse_gdn_close(cuda_ctx, cgraph, i)) { // LocalAI 0125
             return n;
         }
     }

@@ -1031,6 +1031,10 @@ ggml_backend_cuda_context::~ggml_backend_cuda_context() {
     if (copy_event != nullptr) {
         CUDA_CHECK(cudaEventDestroy(copy_event));
     }
+    if (q8_keep.buf != nullptr) { // LocalAI 0125
+        ggml_cuda_set_device(device);
+        CUDA_CHECK(cudaFree(q8_keep.buf));
+    }
     // LocalAI 0116: buffers of the fused hc_post and norm
     if (hc_post_q8 != nullptr || hc_post_scales != nullptr || hc_gate_q8 != nullptr) {
         ggml_cuda_set_device(device);
@@ -2670,6 +2674,7 @@ static void ggml_cuda_graph_launch_chunk(ggml_backend_cuda_context * cuda_ctx, g
 #endif // USE_CUDA_GRAPH
 
 static void ggml_cuda_graph_evaluate_and_capture(ggml_backend_cuda_context * cuda_ctx, ggml_cgraph * cgraph, const bool use_cuda_graph, const bool cuda_graph_update_required, const void * graph_key) {
+    cuda_ctx->q8_keep.valid = false; // LocalAI 0125: a tensor of the last graph may have the address of one of this graph
     bool graph_evaluated_or_captured = false;
 
     // flag used to determine whether it is an integrated_gpu
