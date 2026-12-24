@@ -59,6 +59,7 @@ struct llama_context {
     void sched_reserve();
 
     void synchronize();
+    void synchronize_outputs(); // LocalAI: patch 0231
 
     const llama_model   & get_model()   const;
     const llama_cparams & get_cparams() const;
@@ -574,6 +575,9 @@ private:
     std::map<llama_seq_id, llama_memory_buffers> mem_storage;
 
     bool has_evaluated_once = false;
+
+    // LocalAI: patch 0231, true from a synchronize() until the next graph is computed
+    bool outputs_synced = false;
 
     // env: LLAMA_GRAPH_REUSE_DISABLE
     bool graph_reuse_disable = false;
