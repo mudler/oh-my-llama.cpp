@@ -6562,7 +6562,7 @@ private:
         const bool paused = idle_mtp || (spec && ngram_auto_injected && spec_paused_now && spec_ngram_only &&
                             ngram_gate::current_mode().direct && !ctx_dft);
         greedy.idle_mtp = idle_mtp;
-        bool ids_only = (!spec || paused) && rows >= 4 && rows <= 8 && !batch.has_embd();
+        bool ids_only = (!spec || paused) && rows >= llama_greedy_rows_min() && rows <= 8 && !batch.has_embd();
         if (ids_only) {
             unsigned mask = 0;
             for (const auto & slot : slots) {

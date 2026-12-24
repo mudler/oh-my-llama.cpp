@@ -4365,13 +4365,13 @@ static __global__ void reduce(const float * logits, maximum * partial, int * ids
 }
 
 static bool pick(ggml_backend_t backend, const ggml_tensor * t, void * host, int rows) {
-    if (!ggml_backend_is_cuda(backend) || rows < 4 || rows > 8 || t->type != GGML_TYPE_F32 ||
+    if (!ggml_backend_is_cuda(backend) || rows < 1 || rows > 8 || t->type != GGML_TYPE_F32 ||
             t->ne[0] != vocab || t->ne[1] != rows || !ggml_is_matrix(t) || !ggml_is_contiguous(t)) {
         return false;
     }
     auto & ctx = *static_cast<ggml_backend_cuda_context *>(backend->context);
     const int cc = ggml_cuda_info().devices[ctx.device].cc;
-    if ((cc != GGML_CUDA_CC_AMPERE && cc != GGML_CUDA_CC_BLACKWELL) || !t->buffer ||
+    if (cc < GGML_CUDA_CC_AMPERE || !t->buffer ||
             t->buffer->buft != ggml_backend_cuda_buffer_type(ctx.device)) {
         return false;
     }

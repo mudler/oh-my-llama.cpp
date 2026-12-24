@@ -8,6 +8,7 @@
 #include "llama-arch.h"
 
 #include <cstdint>
+#include <cstdlib>
 #include <map>
 #include <string>
 #include <vector>
@@ -63,6 +64,17 @@ struct llama_greedy_rows {
 };
 
 LLAMA_API int llama_decode_greedy_rows(llama_context * ctx, const llama_batch_ext & batch, llama_greedy_rows & rows);
+
+// LocalAI: the fewest decode rows for which the greedy IDs are taken on the device. The device
+// shortcut serves 1 to 8 rows. LLAMA_LOCALAI_GREEDY_ROWS_MIN raises the lower bound, for A/B tests (9 = off).
+inline int llama_greedy_rows_min() {
+    static const int rows = [] {
+        const char * e = getenv("LLAMA_LOCALAI_GREEDY_ROWS_MIN");
+        const int v = e ? atoi(e) : 1;
+        return v < 1 ? 1 : v > 9 ? 9 : v;
+    }();
+    return rows;
+}
 
 // Make the layer inputs enabled with llama_set_embeddings_layer_inp() read the input of the layer's attention
 // instead of the layer input. Returns false if the model has no such tap (only hyper-connection models do).

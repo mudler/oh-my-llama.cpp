@@ -2917,7 +2917,7 @@ int llama_context::decode(const llama_batch_ext & batch_inp, llama_greedy_rows *
                 GGML_ASSERT( n_outputs_prev + n_outputs <= n_outputs_all);
                 GGML_ASSERT((n_outputs_prev + n_outputs)*n_vocab <= (int64_t) logits.size);
                 // LocalAI: require a single, ordered microbatch of independent text rows.
-                if (greedy && !has_samplers && n_outputs >= 4 && n_outputs <= 8 && n_vocab == 248320 &&
+                if (greedy && !has_samplers && n_outputs >= llama_greedy_rows_min() && n_outputs <= 8 && n_vocab == 248320 &&
                         n_outputs_prev == 0 && n_outputs == n_outputs_all && n_outputs == n_tokens_all &&
                         ubatch.n_seqs_unq == n_tokens_all && !ubatch.embd && !ubatch.embd_state &&
                         !embd_all && (!cparams.embeddings_nextn || greedy->idle_mtp) && !cparams.cb_eval && !cparams.ctx_other &&
