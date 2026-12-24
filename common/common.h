@@ -489,7 +489,12 @@ struct lr_opt {
 
 struct ggml_opt_optimizer_params common_opt_lr_pars(void * userdata);
 
+// Patch 0111: a probe owns a temporary copy. Only a complete 0110 plan
+// can become the placement used by common_init_from_params.
+enum class localai_mtp_fit { normal, probe, prepared };
+
 struct common_params {
+    localai_mtp_fit mtp_fit = localai_mtp_fit::normal;
     int32_t n_predict             =    -1; // max. number of new tokens to predict, -1 == no limit
     int32_t n_ctx                 =     0; // context size, 0 == context the model was trained with
     int32_t n_batch               =  2048; // logical batch size for prompt processing (must be >=32 to use BLAS)
@@ -1123,6 +1128,8 @@ struct llama_context_params common_context_params_to_llama(const common_params &
 // --moe-cache-fit: pick the MoE cache params that the user did not set (experts in the CPU, cache size, load mode, threads, ubatch)
 // from the free memory and the CPUs, no-op if params.moe_cache_fit is false
 void common_moe_cache_fit(common_params & params);
+
+bool localai_probe_resident_experts(common_params & trial);
 
 // apply --fit to mparams and cparams, no-op if params.fit_params is false
 void common_fit_apply(common_params & params, struct llama_model_params & mparams, struct llama_context_params & cparams);

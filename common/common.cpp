@@ -1733,6 +1733,8 @@ void common_moe_cache_fit(common_params & params) {
 }
 
 void common_fit_apply(common_params & params, llama_model_params & mparams, llama_context_params & cparams) {
+    // A prepared copy already has the measured overrides, cache and load mode.
+    if (params.mtp_fit == localai_mtp_fit::prepared) return;
     params.localai_fit = localai_fit_report{}; // LocalAI: no record unless the fit runs
     if (!params.fit_params) {
         return;

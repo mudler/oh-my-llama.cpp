@@ -220,6 +220,7 @@ bool localai_try_engram(common_params & p, llama_model_params & mp, llama_contex
     if (!m.bytes && !m.skip) return false;
     if (!engram_fit::place(m, p, mp, cp, localai_ram_available(), LOCALAI_FIT_RAM_MARGIN,
                            mode == LOCALAI_FIT_STREAM_AUTO)) return false;
+    if (p.mtp_fit == localai_mtp_fit::probe) return true;
     localai_stream_set_active(false);
     localai_moe_stream_fit_reset();
     p.localai_fit.fit_stream = "auto";
@@ -293,8 +294,10 @@ static bool localai_resident_device(const common_memory_breakdown_row & row) try
 
 void localai_fit_auto_apply(common_params & params, llama_model_params & mparams, llama_context_params & cparams, int mode) {
     auto & r = params.localai_fit;
-    localai_stream_set_active(false);
-    localai_moe_stream_fit_reset(); // LocalAI: patches/0083
+    if (params.mtp_fit != localai_mtp_fit::probe) {
+        localai_stream_set_active(false);
+        localai_moe_stream_fit_reset(); // LocalAI: patches/0083
+    }
 
     auto record = [&]() {
         r.fit_stream    = localai_fit_stream_name(mode);
@@ -497,6 +500,7 @@ void localai_fit_auto_apply(common_params & params, llama_model_params & mparams
                     params.tensor_buft_overrides.front().pattern = overrides.front().pattern;
                     mparams.load_mode = model.load_mode;
                     cparams.moe_cache_size = ctx.moe_cache_size;
+                    if (params.mtp_fit == localai_mtp_fit::probe) params.mtp_fit = localai_mtp_fit::prepared;
                     host_need = host - int64_t(mapped);
                     r.overrides.front().first = overrides.front().pattern;
                     r.reasons.push_back("lazy embedding table: " + std::to_string(mapped / LOCALAI_MIB) +
@@ -513,6 +517,8 @@ void localai_fit_auto_apply(common_params & params, llama_model_params & mparams
     r.ram_avail_mib    = avail >= 0 ? avail / LOCALAI_MIB : -1;
 
     const bool over = avail >= 0 && host_need > avail - LOCALAI_FIT_RAM_MARGIN;
+    // A rejected probe must not select a disk tier or change read-ahead.
+    if (params.mtp_fit == localai_mtp_fit::probe) return;
     if (mode == LOCALAI_FIT_STREAM_OFF) {
         // off is no streaming and no silent paging from disk either: a load that would map a file
         // larger than the RAM is refused, so that it does not read the disk under the user's feet
@@ -559,4 +565,37 @@ void localai_fit_auto_apply(common_params & params, llama_model_params & mparams
         LOG_WRN("%s: %s: streaming the host weights from the mapped file\n", __func__, why.c_str());
     }
     record();
+}
+
+// The caller discards the copy on failure. Rebuild the model and context
+// parameters from its owning buffers at load, never retain a trial pointer.
+bool localai_probe_resident_experts(common_params & trial) try {
+    if (!trial.fit_params || trial.localai_placement_explicit || trial.localai_lazy_explicit ||
+        trial.n_gpu_layers != -1 || trial.load_mode != LLAMA_LOAD_MODE_AUTO ||
+        localai_resolve_fit_stream(trial) != LOCALAI_FIT_STREAM_AUTO ||
+        !resident_expert_fit::context(trial.n_ctx, trial.n_ctx, trial.n_parallel)) return false;
+    auto * dev = ggml_backend_dev_by_type(GGML_BACKEND_DEVICE_TYPE_GPU);
+    if (!dev) return false;
+    common_memory_breakdown_row row;
+    row.name = ggml_backend_dev_name(dev);
+    if (!localai_resident_device(row)) return false;
+    const auto info = engram_fit::inspect(trial.model.get_paths());
+    if (info.skip || !info.bytes || !localai_resident_q8(trial.model.get_paths(), info.bytes)) return false;
+
+    trial.mtp_fit = localai_mtp_fit::probe;
+    auto model = common_model_params_to_llama(trial);
+    auto ctx = common_context_params_to_llama(trial);
+    common_fit_apply(trial, model, ctx);
+    if (trial.mtp_fit != localai_mtp_fit::prepared || trial.localai_fit.streaming ||
+        !trial.localai_fit.refusal.empty() || !ctx.moe_cache_size) return false;
+
+    trial.n_gpu_layers = model.n_gpu_layers;
+    trial.load_mode = model.load_mode;
+    trial.moe_cache_size = ctx.moe_cache_size;
+    trial.localai_fit.reasons.push_back("keep routed experts in RAM instead of using the automatic embedded MTP head");
+    localai_stream_set_active(false);
+    localai_moe_stream_fit_reset();
+    return true;
+} catch (const std::exception &) {
+    return false;
 }
