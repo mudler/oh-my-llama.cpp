@@ -15,9 +15,22 @@
 #include "llama.h"
 
 #include <cstdint>
+#include <vector>
 
 struct common_params;
 struct localai_fit_report;
+
+// The devices a load will use, chosen the way llama_model_load does it: the
+// list in the model parameters when there is one, else every GPU, and the
+// integrated GPUs only when there is no discrete GPU (src/llama.cpp). An
+// integrated GPU next to a discrete one does not run the model.
+std::vector<ggml_backend_dev_t> localai_fit_devices(const llama_model_params & mparams);
+
+// True when the device takes its memory out of the system RAM: Apple silicon,
+// and an integrated GPU whose reported memory fits in the RAM the OS sees
+// (moe_stream_policy.h, igpu_shares_system_ram). An integrated GPU with a
+// memory of its own (a large BIOS carve-out) and every discrete GPU: false.
+bool localai_device_shares_ram(ggml_backend_dev_t dev);
 
 // RAM available where /proc/meminfo is missing: on macOS the free, inactive,
 // purgeable and speculative pages. -1 elsewhere (unknown).

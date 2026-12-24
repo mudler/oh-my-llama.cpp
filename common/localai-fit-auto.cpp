@@ -171,17 +171,9 @@ static uint32_t localai_gguf_layers(const std::string & path) {
 }
 
 static bool localai_has_gpu(const llama_model_params & mparams) {
-    if (mparams.devices != nullptr) {
-        for (ggml_backend_dev_t * d = mparams.devices; *d != nullptr; d++) {
-            const auto type = ggml_backend_dev_type(*d);
-            if (type == GGML_BACKEND_DEVICE_TYPE_GPU || type == GGML_BACKEND_DEVICE_TYPE_IGPU) {
-                return true;
-            }
-        }
-        return false;
-    }
-    for (size_t i = 0; i < ggml_backend_dev_count(); i++) {
-        const auto type = ggml_backend_dev_type(ggml_backend_dev_get(i));
+    // the devices the load will use (an integrated GPU does not count next to a discrete one): patches/0088
+    for (ggml_backend_dev_t d : localai_fit_devices(mparams)) {
+        const auto type = ggml_backend_dev_type(d);
         if (type == GGML_BACKEND_DEVICE_TYPE_GPU || type == GGML_BACKEND_DEVICE_TYPE_IGPU) {
             return true;
         }
@@ -280,9 +272,9 @@ void localai_fit_auto_apply(common_params & params, llama_model_params & mparams
             const int64_t used = int64_t(row.model + row.context + row.compute);
             if (row.kind == common_memory_breakdown_row::DEVICE) {
                 dev_rows.push_back(i);
-                // an integrated GPU allocates from the same RAM
+                // an integrated GPU allocates from the same RAM, unless it has a memory of its own (patches/0088)
                 ggml_backend_dev_t dev = ggml_backend_dev_by_name(row.name.c_str());
-                if (dev != nullptr && ggml_backend_dev_type(dev) == GGML_BACKEND_DEVICE_TYPE_IGPU) {
+                if (dev != nullptr && ggml_backend_dev_type(dev) == GGML_BACKEND_DEVICE_TYPE_IGPU && localai_device_shares_ram(dev)) {
                     host_need += used;
                 }
             } else {

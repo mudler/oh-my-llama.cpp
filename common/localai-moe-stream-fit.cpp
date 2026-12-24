@@ -14,6 +14,10 @@
 #include <cstdio>
 #include <cstdlib>
 #include <cstring>
+#include <fstream>
+#if defined(__linux__)
+#include <sys/sysinfo.h>
+#endif
 #include <set>
 #include <string>
 #include <vector>
@@ -95,30 +99,92 @@ static bool localai_has_spec(const common_params & params) {
         params.speculative.types.end(), COMMON_SPECULATIVE_TYPE_DRAFT_MTP) != params.speculative.types.end();
 }
 
-static lms::model_facts localai_moe_facts(const common_params & params, const llama_model_params & mparams,
-        const std::vector<std::string> & paths, localai_gguf_moe & g) {
-    localai_read_gguf_moe(paths, g);
-    lms::model_facts f;
-    f.spec = localai_has_spec(params);
+std::vector<ggml_backend_dev_t> localai_fit_devices(const llama_model_params & mparams) {
     std::vector<ggml_backend_dev_t> devs;
     if (mparams.devices != nullptr) {
         for (ggml_backend_dev_t * d = mparams.devices; *d != nullptr; d++) {
             devs.push_back(*d);
         }
-    } else {
-        for (size_t i = 0; i < ggml_backend_dev_count(); i++) {
-            devs.push_back(ggml_backend_dev_get(i));
+        return devs;
+    }
+    // as src/llama.cpp: GPUs and RPC servers always, integrated GPUs only when no GPU is there
+    // (an RPC server does not count) and only those of one backend
+    std::vector<ggml_backend_dev_t> igpus;
+    bool has_gpu = false;
+    for (size_t i = 0; i < ggml_backend_dev_count(); i++) {
+        ggml_backend_dev_t d = ggml_backend_dev_get(i);
+        switch (ggml_backend_dev_type(d)) {
+            case GGML_BACKEND_DEVICE_TYPE_GPU: {
+                ggml_backend_reg_t reg = ggml_backend_dev_backend_reg(d);
+                has_gpu = has_gpu || reg == nullptr || std::strcmp(ggml_backend_reg_name(reg), "RPC") != 0;
+                devs.push_back(d);
+                break;
+            }
+            case GGML_BACKEND_DEVICE_TYPE_IGPU:
+                if (igpus.empty() || ggml_backend_dev_backend_reg(d) == ggml_backend_dev_backend_reg(igpus.back())) {
+                    igpus.push_back(d);
+                }
+                break;
+            default:
+                break;
         }
     }
-    for (ggml_backend_dev_t d : devs) {
+    if (!has_gpu) {
+        devs.insert(devs.end(), igpus.begin(), igpus.end());
+    }
+    return devs;
+}
+
+// The RAM of the machine, in bytes; -1 where unknown. MemTotal of /proc/meminfo, which lxcfs and similar
+// tools replace with the limit of the container, and sysinfo(2), which they leave alone: the larger one
+// wins (lms::system_ram_total).
+static int64_t localai_mem_total() {
+    int64_t meminfo = -1, sys = -1;
+#if defined(__linux__)
+    std::ifstream in("/proc/meminfo");
+    std::string key;
+    int64_t value = 0;
+    std::string unit;
+    while (in >> key >> value) {
+        std::getline(in, unit);
+        if (key == "MemTotal:") {
+            meminfo = value * 1024;
+            break;
+        }
+    }
+    struct sysinfo si;
+    if (sysinfo(&si) == 0) {
+        sys = int64_t(si.totalram) * int64_t(si.mem_unit);
+    }
+#endif
+    return lms::system_ram_total(meminfo, sys);
+}
+
+bool localai_device_shares_ram(ggml_backend_dev_t dev) {
+#if defined(__APPLE__)
+    GGML_UNUSED(dev);
+    return true; // Metal reports a GPU, which shares the RAM on Apple silicon
+#else
+    if (dev == nullptr || ggml_backend_dev_type(dev) != GGML_BACKEND_DEVICE_TYPE_IGPU) {
+        return false;
+    }
+    size_t free = 0, total = 0;
+    ggml_backend_dev_memory(dev, &free, &total);
+    return lms::igpu_shares_system_ram(int64_t(total), localai_mem_total());
+#endif
+}
+
+static lms::model_facts localai_moe_facts(const common_params & params, const llama_model_params & mparams,
+        const std::vector<std::string> & paths, localai_gguf_moe & g) {
+    localai_read_gguf_moe(paths, g);
+    lms::model_facts f;
+    f.spec = localai_has_spec(params);
+    for (ggml_backend_dev_t d : localai_fit_devices(mparams)) {
         const auto type = ggml_backend_dev_type(d);
         if (type == GGML_BACKEND_DEVICE_TYPE_GPU || type == GGML_BACKEND_DEVICE_TYPE_IGPU) {
-            f.gpu = true;
-#if defined(__APPLE__)
-            f.unified = true; // Metal reports a GPU, which shares the RAM on Apple silicon
-#endif
+            f.gpu     = true;
             f.igpu    = f.igpu || type == GGML_BACKEND_DEVICE_TYPE_IGPU;
-            f.unified = f.unified || f.igpu;
+            f.unified = f.unified || localai_device_shares_ram(d);
         }
         ggml_backend_reg_t reg = ggml_backend_dev_backend_reg(d);
         f.rpc = f.rpc || (reg != nullptr && std::strcmp(ggml_backend_reg_name(reg), "RPC") == 0);
