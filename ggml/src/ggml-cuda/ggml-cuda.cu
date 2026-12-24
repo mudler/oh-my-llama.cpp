@@ -2677,6 +2677,7 @@ static void ggml_cuda_graph_launch_chunk(ggml_backend_cuda_context * cuda_ctx, g
 
 static void ggml_cuda_graph_evaluate_and_capture(ggml_backend_cuda_context * cuda_ctx, ggml_cgraph * cgraph, const bool use_cuda_graph, const bool cuda_graph_update_required, const void * graph_key) {
     cuda_ctx->q8_keep.valid = false; // LocalAI 0125: a tensor of the last graph may have the address of one of this graph
+    localai_int8_dense_graph_begin(cuda_ctx); // LocalAI 0146
     bool graph_evaluated_or_captured = false;
 
     // flag used to determine whether it is an integrated_gpu

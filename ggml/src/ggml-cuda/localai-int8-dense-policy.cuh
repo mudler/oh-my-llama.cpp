@@ -62,3 +62,31 @@ static bool localai_int8_dense_wide_enabled(const int cc) {
     // LLAMA_LOCALAI_INT8_DENSE=0 keeps MMQ everywhere, wide or not
     return localai_int8_dense_wide_mask() != 0 && localai_int8_dense_mode() != 0 && GGML_CUDA_CC_IS_NVIDIA(cc) && cc >= GGML_CUDA_CC_AMPERE;
 }
+
+// LLAMA_LOCALAI_INT8_DENSE_SHARE (default on, 0 = quantise the activation for every matmul as 0122 does): the int8 image of an
+// activation is kept for the next matmul of the same graph that reads the same tensor. Same bits as the separate quantisation.
+static bool localai_int8_dense_share_enabled() {
+    static const bool on = [] {
+        const char * env = getenv("LLAMA_LOCALAI_INT8_DENSE_SHARE");
+        return env == nullptr || atoi(env) != 0;
+    }();
+    return on;
+}
+
+// Token tile of the int8 GEMM: 64 columns (two blocks per SM; measured faster than 128 for every projection of Qwen4-35B-A3B on
+// GB10 at 2048 tokens, with the same bits: the int32 sums do not depend on the tile). LLAMA_LOCALAI_INT8_DENSE_BN = 128 forces
+// the old choice of 0122 for tokens from 1024 up (tests).
+static int localai_int8_dense_tile(const int64_t T) {
+    static const int force = [] { const char * env = getenv("LLAMA_LOCALAI_INT8_DENSE_BN"); return env ? atoi(env) : 0; }();
+    return force == 128 && T >= 1024 ? 128 : 64;
+}
+
+// LLAMA_LOCALAI_INT8_DENSE_QUANT (default on, 0 = the block quantiser of 0122 for every K): the warp quantiser has the same
+// expressions and gives the same bytes. The variable is for the tests that check that.
+static bool localai_int8_dense_warp_quant_enabled() {
+    static const bool on = [] {
+        const char * env = getenv("LLAMA_LOCALAI_INT8_DENSE_QUANT");
+        return env == nullptr || atoi(env) != 0;
+    }();
+    return on;
+}

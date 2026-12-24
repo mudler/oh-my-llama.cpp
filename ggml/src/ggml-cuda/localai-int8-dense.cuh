@@ -123,6 +123,37 @@ static __global__ void li8d_quant_tok(const float* __restrict__ x,int8_t* __rest
   for(int i=threadIdx.x;i<K/4;i+=blockDim.x){ float4 v=xr[i]; char4 o; o.x=(signed char)lrintf(v.x*inv); o.y=(signed char)lrintf(v.y*inv); o.z=(signed char)lrintf(v.z*inv); o.w=(signed char)lrintf(v.w*inv); qr[i]=o; }
 }
 
+// per-token int8 quantise, one warp per token with the row in registers: NV float4 per lane, K = NV * 128. Same arithmetic as
+// li8d_quant_tok (the maximum is exact, the scale and the rounding are the same expressions), so the same bytes; no shared memory,
+// no block barrier. 8 tokens per block.
+template<int NV>
+static __global__ void li8d_quant_tok_w(const float* __restrict__ x,int8_t* __restrict__ q,float* __restrict__ s,int T){
+  const int tok=blockIdx.x*8+(threadIdx.x>>5), lane=threadIdx.x&31;
+  if(tok>=T) return;
+  const float4* xr=(const float4*)(x+(size_t)tok*(NV*128)); float4 v[NV]; float m=0;
+  #pragma unroll
+  for(int i=0;i<NV;i++){ v[i]=xr[lane+i*32]; m=fmaxf(m,fmaxf(fmaxf(fabsf(v[i].x),fabsf(v[i].y)),fmaxf(fabsf(v[i].z),fabsf(v[i].w)))); }
+  #pragma unroll
+  for(int o=16;o;o>>=1) m=fmaxf(m,__shfl_xor_sync(~0u,m,o));
+  float sc=m/127.f, inv=m>0?127.f/m:0; if(lane==0) s[tok]=sc;
+  char4* qr=(char4*)(q+(size_t)tok*(NV*128));
+  #pragma unroll
+  for(int i=0;i<NV;i++){ char4 o; o.x=(signed char)lrintf(v[i].x*inv); o.y=(signed char)lrintf(v[i].y*inv); o.z=(signed char)lrintf(v[i].z*inv); o.w=(signed char)lrintf(v[i].w*inv); qr[lane+i*32]=o; }
+}
+
+static void li8d_quantise_tokens(const float* x,int8_t* q,float* s,int K,int T,cudaStream_t st){
+  const int blocks=(T+7)/8;
+  if(!localai_int8_dense_warp_quant_enabled()){ li8d_quant_tok<<<T,256,0,st>>>(x,q,s,K); return; }
+  switch(K){
+    case 256:  li8d_quant_tok_w<2><<<blocks,256,0,st>>>(x,q,s,T); return;
+    case 512:  li8d_quant_tok_w<4><<<blocks,256,0,st>>>(x,q,s,T); return;
+    case 1024: li8d_quant_tok_w<8><<<blocks,256,0,st>>>(x,q,s,T); return;
+    case 2048: li8d_quant_tok_w<16><<<blocks,256,0,st>>>(x,q,s,T); return;
+    case 4096: li8d_quant_tok_w<32><<<blocks,256,0,st>>>(x,q,s,T); return;
+    default:   li8d_quant_tok<<<T,256,0,st>>>(x,q,s,K); return;
+  }
+}
+
 // row-wise int8 quantise of a float weight matrix [N][K]: one block per row
 static __global__ void li8d_quant_rows(const float* __restrict__ w,int8_t* __restrict__ q,float* __restrict__ s,int K){
   const float4* xr=(const float4*)(w+(size_t)blockIdx.x*K); float m=0;
@@ -142,6 +173,21 @@ struct localai_int8_dense_cache {
     std::mutex mtx;
     std::unordered_map<const void *, localai_int8_dense_weight> map; // key: the device pointer of the weight
     size_t bytes = 0;
+};
+
+// The int8 image of the activation of the last matmul that went through this path (0146): the next matmul that reads the
+// same tensor (the two input projections of a GDN layer, q, k and v, the gate and up of the shared expert) takes it
+// instead of quantising the tensor again. Per backend context; dropped at the start of every graph.
+struct localai_int8_dense_keep {
+    bool valid = false;
+    const ggml_tensor * src1 = nullptr;
+    const void * data = nullptr;
+    int64_t K = 0, T = 0;
+    size_t nb1 = 0;
+    cudaStream_t stream = nullptr;
+    int8_t * xq = nullptr;
+    float * xs = nullptr;
+    size_t cap_q = 0, cap_s = 0;
 };
 
 // inline: ggml-cuda.cu (forget) and mm.cu (matmul) must share one cache
@@ -168,6 +214,24 @@ static void localai_int8_dense_forget(const void * base, const size_t size) {
 }
 
 // 1: a class of 0122. A bit of LOCALAI_INT8_WIDE_*: a class of 0146. 0: not for this path.
+inline localai_int8_dense_keep & localai_int8_dense_keep_of(ggml_backend_cuda_context & ctx) {
+    static std::mutex mtx;
+    static std::unordered_map<const void *, localai_int8_dense_keep *> * m = new std::unordered_map<const void *, localai_int8_dense_keep *>;
+    std::lock_guard<std::mutex> lock(mtx);
+    localai_int8_dense_keep *& k = (*m)[&ctx];
+    if (k == nullptr) {
+        k = new localai_int8_dense_keep;
+    }
+    return *k;
+}
+
+// Start of a graph: a tensor of the last graph may have the address of one of this graph.
+static void localai_int8_dense_graph_begin(ggml_backend_cuda_context * ctx) {
+    if (localai_int8_dense_wide_mask() != 0 || localai_int8_dense_mode() != 0) {
+        localai_int8_dense_keep_of(*ctx).valid = false;
+    }
+}
+
 static int localai_int8_dense_class(const char * name) {
     if (strstr(name, "attn_qkv_gate") || strstr(name, ".attn_q.") || strstr(name, "attn_output") || strstr(name, "ssm_out")) {
         return 1;
@@ -267,26 +331,59 @@ static bool localai_int8_dense_mul_mat(ggml_backend_cuda_context & ctx, const gg
         c.bytes += bytes;
     }
 
-    const int bn = T >= 1024 ? 128 : 64;
+    const int bn = localai_int8_dense_tile(T);
     const int64_t Tpad = (T + bn - 1) / bn * bn;
-    ggml_cuda_pool_alloc<int8_t> xq(ctx.pool(), Tpad * K);
-    ggml_cuda_pool_alloc<float>  xs(ctx.pool(), Tpad);
-    li8d_quant_tok<<<T, 256, 0, st>>>((const float *) src1->data, xq.get(), xs.get(), (int) K);
-    if (Tpad > T) {
-        CUDA_CHECK(cudaMemsetAsync(xq.get() + T * K, 0, (Tpad - T) * K, st));
-        CUDA_CHECK(cudaMemsetAsync(xs.get() + T, 0, (Tpad - T) * sizeof(float), st));
+    const int8_t * xq_ptr = nullptr;
+    const float *  xs_ptr = nullptr;
+    ggml_cuda_pool_alloc<int8_t> xq_pool;
+    ggml_cuda_pool_alloc<float>  xs_pool;
+    cudaStreamCaptureStatus cap_now = cudaStreamCaptureStatusNone;
+    const bool keep_ok = localai_int8_dense_share_enabled() && cudaStreamIsCapturing(st, &cap_now) == cudaSuccess && cap_now == cudaStreamCaptureStatusNone;
+    if (keep_ok) {
+        localai_int8_dense_keep & k = localai_int8_dense_keep_of(ctx);
+        const bool hit = k.valid && k.src1 == src1 && k.data == src1->data && k.K == K && k.T == T && k.nb1 == src1->nb[1] && k.stream == st && k.cap_q >= (size_t) (Tpad * K) && k.cap_s >= (size_t) Tpad;
+        if (!hit) {
+            const size_t need_q = (size_t) (Tpad * K), need_s = (size_t) Tpad;
+            if (k.cap_q < need_q || k.cap_s < need_s) {
+                ggml_cuda_set_device(ctx.device);
+                cudaFree(k.xq); cudaFree(k.xs);
+                k.xq = nullptr; k.xs = nullptr; k.cap_q = 0; k.cap_s = 0;
+                if (cudaMalloc(&k.xq, need_q + need_q / 4) != cudaSuccess || cudaMalloc(&k.xs, need_s * 2 * sizeof(float)) != cudaSuccess) {
+                    cudaGetLastError();
+                    cudaFree(k.xq); k.xq = nullptr; k.xs = nullptr; k.valid = false;
+                    return false;
+                }
+                k.cap_q = need_q + need_q / 4; k.cap_s = need_s * 2;
+            }
+            li8d_quantise_tokens((const float *) src1->data, k.xq, k.xs, (int) K, (int) T, st);
+            if (Tpad > T) {
+                CUDA_CHECK(cudaMemsetAsync(k.xq + T * K, 0, (Tpad - T) * K, st));
+                CUDA_CHECK(cudaMemsetAsync(k.xs + T, 0, (Tpad - T) * sizeof(float), st));
+            }
+            k.valid = true; k.src1 = src1; k.data = src1->data; k.K = K; k.T = T; k.nb1 = src1->nb[1]; k.stream = st;
+        }
+        xq_ptr = k.xq; xs_ptr = k.xs;
+    } else {
+        xq_pool.alloc(ctx.pool(), Tpad * K);
+        xs_pool.alloc(ctx.pool(), Tpad);
+        li8d_quantise_tokens((const float *) src1->data, xq_pool.get(), xs_pool.get(), (int) K, (int) T, st);
+        if (Tpad > T) {
+            CUDA_CHECK(cudaMemsetAsync(xq_pool.get() + T * K, 0, (Tpad - T) * K, st));
+            CUDA_CHECK(cudaMemsetAsync(xs_pool.get() + T, 0, (Tpad - T) * sizeof(float), st));
+        }
+        xq_ptr = xq_pool.get(); xs_ptr = xs_pool.get();
     }
     constexpr int STAGES = 4;
     if (bn == 128) {
         constexpr size_t sh = STAGES * (128 * 64 + 128 * 64);
         static bool set128 = false;
         if (!set128) { CUDA_CHECK(cudaFuncSetAttribute(li8d_gemm<128, STAGES>, cudaFuncAttributeMaxDynamicSharedMemorySize, (int) sh)); set128 = true; }
-        li8d_gemm<128, STAGES><<<(N / 128) * (Tpad / 128), 256, sh, st>>>(w.q, w.s, xq.get(), xs.get(), (float *) dst->data, (int) N, (int) K, (int) Tpad, (int) T);
+        li8d_gemm<128, STAGES><<<(N / 128) * (Tpad / 128), 256, sh, st>>>(w.q, w.s, xq_ptr, xs_ptr, (float *) dst->data, (int) N, (int) K, (int) Tpad, (int) T);
     } else {
         constexpr size_t sh = STAGES * (128 * 64 + 64 * 64);
         static bool set64 = false;
         if (!set64) { CUDA_CHECK(cudaFuncSetAttribute(li8d_gemm<64, STAGES>, cudaFuncAttributeMaxDynamicSharedMemorySize, (int) sh)); set64 = true; }
-        li8d_gemm<64, STAGES><<<(N / 128) * (Tpad / 64), 256, sh, st>>>(w.q, w.s, xq.get(), xs.get(), (float *) dst->data, (int) N, (int) K, (int) Tpad, (int) T);
+        li8d_gemm<64, STAGES><<<(N / 128) * (Tpad / 64), 256, sh, st>>>(w.q, w.s, xq_ptr, xs_ptr, (float *) dst->data, (int) N, (int) K, (int) Tpad, (int) T);
     }
     CUDA_CHECK(cudaGetLastError());
     return true;
@@ -295,6 +392,7 @@ static bool localai_int8_dense_mul_mat(ggml_backend_cuda_context & ctx, const gg
 #else // HIP and MUSA: not built
 
 static void localai_int8_dense_forget(const void *, const size_t) {}
+static void localai_int8_dense_graph_begin(ggml_backend_cuda_context *) {}
 static bool localai_int8_dense_mul_mat(ggml_backend_cuda_context &, const ggml_tensor *, const ggml_tensor *, ggml_tensor *) { return false; }
 
 #endif
