@@ -397,6 +397,8 @@ struct server_slot {
     int64_t      paged_t_prompt = 0;          // when its prompt (or the recompute after a preemption) started to wait (us)
     int64_t      paged_t_decode = 0;          // when it started to decode (us), 0 = unknown
     bool         paged_cache_load = false; // load the RAM prompt cache at admission, not at launch
+    // the disk prompt that is being read for this slot, the slot waits for it without cells
+    std::shared_ptr<server_prompt_cache_disk_read> paged_disk_read;
     int          paged_src   = -1;            // slot this one copied its prompt from
     int          paged_src_task = -1;         // task of that slot at the copy (-2: idle)
     int64_t      paged_src_n = 0;             // cells copied from it
@@ -466,8 +468,8 @@ struct server_slot {
         return true;
     }
 
-    bool prompt_load(server_prompt_cache & prompt_cache, const server_tokens & tokens, const std::vector<common_adapter_lora_info> & lora_new) {
-        bool res = prompt_cache.load(prompt, tokens, lora_new, ctx_tgt, ctx_dft, id, n_ctx);
+    bool prompt_load(server_prompt_cache & prompt_cache, const server_tokens & tokens, const std::vector<common_adapter_lora_info> & lora_new, bool use_disk = true) {
+        bool res = prompt_cache.load(prompt, tokens, lora_new, ctx_tgt, ctx_dft, id, n_ctx, use_disk);
         if (!res) {
             SLT_WRN(*this, "%s", "failed to load prompt from cache\n");
         }
@@ -589,6 +591,7 @@ struct server_slot {
         std::vector<uint8_t>().swap(paged_stash_tgt);
         std::vector<uint8_t>().swap(paged_stash_dft);
         paged_cache_load = false;
+        paged_disk_read.reset();
         paged_src        = -1;
         paged_src_n      = 0;
         paged_src_task   = -1;
@@ -2376,6 +2379,12 @@ private:
 
     // LocalAI paged serving: admission, preemption and resume by recompute over the unified KV cache.
     // The policy is in serving_policy.h. Only called when params_base.paged_serving is set.
+    // LocalAI: LLAMA_LOCALAI_DISK_ASYNC_READ=0 reads disk prompts on the server loop again
+    const bool disk_read_async = [] {
+        const char * v = std::getenv("LLAMA_LOCALAI_DISK_ASYNC_READ");
+        return !(v && std::string(v) == "0");
+    }();
+
     int64_t n_paged_wait = 0, n_paged_preempt = 0, n_paged_abort = 0, n_paged_stash = 0;
 
     // cells of one slot, an estimate that counts cells shared with other slots once per slot
@@ -2667,6 +2676,16 @@ private:
         return true;
     }
 
+    // LocalAI: a stream that a blocking disk read would stall
+    bool other_slot_generating(const server_slot & slot) const {
+        for (const auto & other : slots) {
+            if (other.id != slot.id && other.state == SLOT_STATE_GENERATING && !other.paged_wait) {
+                return true;
+            }
+        }
+        return false;
+    }
+
     // true when the slot may start (or resume) filling n_tokens cells now
     bool paged_admit(server_slot & slot, int64_t n_tokens) {
         while (true) {
@@ -2692,6 +2711,21 @@ private:
                                                               : serving_policy::slot_claim(n_tokens, paged_reserve(slot), slot.stats.n_gen);
             const auto res = serving_policy::admit(v, n_need);
             if (res == serving_policy::admit_result::ADMIT) {
+                // LocalAI: read the disk prompt off the server loop, the other slots go on decoding.
+                // The slot keeps its place in the admission order and holds no cells meanwhile
+                // With no stream to protect, the read on the loop gives the first token sooner
+                bool disk_looked_up = false;
+                if (slot.paged_cache_load && prompt_cache && disk_read_async &&
+                    (slot.paged_disk_read || other_slot_generating(slot))) {
+                    disk_looked_up = true;
+                    if (!slot.paged_disk_read) {
+                        slot.paged_disk_read = prompt_cache->start_disk_read(slot.prompt, slot.task->tokens, get_task_lora(*slot.task), slot.n_ctx);
+                    }
+                    if (slot.paged_disk_read && !prompt_cache->disk->read_done(*slot.paged_disk_read)) {
+                        slot.paged_wait = true;
+                        return false;
+                    }
+                }
                 for (auto & other : slots) {
                     // count the waiters this request overtook, for the overtake cap
                     if (other.id != slot.id && other.is_processing() && (other.state == SLOT_STATE_STARTED || other.paged_wait) &&
@@ -2706,7 +2740,11 @@ private:
                 if (slot.paged_cache_load && prompt_cache) {
                     // the cache load was held back at launch, so a waiting request holds no cells
                     slot.paged_cache_load = false;
-                    if (!slot.prompt_load(*prompt_cache, slot.task->tokens, get_task_lora(*slot.task))) {
+                    if (slot.paged_disk_read) {
+                        prompt_cache->finish_disk_read(*slot.paged_disk_read);
+                        slot.paged_disk_read.reset();
+                    }
+                    if (!slot.prompt_load(*prompt_cache, slot.task->tokens, get_task_lora(*slot.task), !disk_looked_up)) {
                         slot.prompt_clear();
                     }
                     prompt_cache->update();
@@ -4868,6 +4906,15 @@ private:
         try {
             scoped_timer t(t_pre_decode, n_pre_decode);
             pre_decode();
+            // LocalAI: nothing to decode while a disk prompt is read, do not spin
+            if (batch.size() == 0) {
+                for (auto & slot : slots) {
+                    if (slot.paged_disk_read) {
+                        prompt_cache->disk->read_done(*slot.paged_disk_read, 1000);
+                        break;
+                    }
+                }
+            }
         } catch (const std::exception & e) {
             SRV_ERR("pre_decode() failed: %s\n", e.what());
             abort_all_slots("pre_decode() failed: " + std::string(e.what()));

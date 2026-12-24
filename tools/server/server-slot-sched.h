@@ -118,6 +118,9 @@ struct server_prompt_cache_state {
     }
 };
 
+// LocalAI: one disk prompt read that runs on the reader thread, the server loop goes on meanwhile
+struct server_prompt_cache_disk_read;
+
 // prompt cache on disk, one file per prompt in a flat directory: {compat}-{prompt hash}.cache
 // file: header | tokens | state | draft state | checkpoints
 // the directory can be shared by many servers, every operation holds a lock on it
@@ -183,6 +186,17 @@ struct server_prompt_cache_disk {
     // same match as load(), but only among the files that are already known: the directory is not accessed
     bool has_better(const server_tokens & tokens, size_t n_prefix_min, size_t n_tokens_max, float f_keep_min);
 
+    // LocalAI: load() in two halves. The lookup runs on the caller, the file is read on the reader
+    // thread. nullptr: nothing on disk is worth reading (or the directory is busy), as when load()
+    // returns false
+    std::shared_ptr<server_prompt_cache_disk_read> start_read(const server_tokens & tokens, size_t n_prefix_min, size_t n_tokens_max, float f_keep_min = -1.0f);
+
+    // LocalAI: true once the read ended, waits at most wait_us for it
+    bool read_done(const server_prompt_cache_disk_read & job, int64_t wait_us = 0);
+
+    // LocalAI: the result of a read that ended, false if the file could not be read
+    static bool take_read(server_prompt_cache_disk_read & job, server_prompt_cache_state & state);
+
     // LocalAI: hands a state that leaves the RAM cache to the writer thread, the caller does not wait
     // the oldest queued states are dropped when the queue is full, a drop is a later miss, never a stall
     // writes synchronously when there is no writer thread
@@ -229,6 +243,18 @@ private:
     entry_list::iterator find(const server_tokens & tokens, size_t n_prefix_min, size_t n_tokens_max, float f_keep_min);
 
     // LocalAI: the tokens of the state take the salt of the request
+    // the known files, or the directory, may have a match: the directory lock is worth taking; mtx must be held
+    bool known_match(const server_tokens & tokens, size_t n_prefix_min, size_t n_tokens_max, float f_keep_min);
+
+    // the entry to load for these tokens, entries.end() if none is worth it; mtx and the directory lock must be held,
+    // the directory must be read again before
+    entry_list::iterator lookup(const server_tokens & tokens, size_t n_prefix_min, size_t n_tokens_max, float f_keep_min);
+
+    // reads one file, touches nothing but its arguments, so the reader thread runs it without a lock
+    void read_file(const std::string & name, const std::string & ns, size_t size, const prompt_cache_policy::salt_t & salt, server_prompt_cache_state & state) const;
+
+    void reader_loop();
+
     bool read(entry_list::iterator it, const prompt_cache_policy::salt_t & salt, server_prompt_cache_state & state);
 
     entry_list::iterator remove(entry_list::iterator it);
@@ -283,6 +309,14 @@ private:
     bool               q_stop       = false;
     std::thread        writer;
 
+    // LocalAI: the reads that wait for the reader thread, started on the first one
+    std::mutex                                                 r_mtx;
+    std::condition_variable                                    r_cv;
+    std::condition_variable                                    r_done_cv;
+    std::deque<std::shared_ptr<server_prompt_cache_disk_read>> reads;
+    bool                                                       r_stop = false;
+    std::thread                                                reader;
+
     std::atomic<int64_t> deadline_us { 0 };
     std::atomic<double>  prefill_tps { 0 };
     prompt_cache_policy::prefill_meter meter;
@@ -332,7 +366,14 @@ struct server_prompt_cache {
 
     // restore the result of find_better into the slot `id_slot`
     // n_ctx_slot: longer prompts are not loaded from the disk
-    bool load(server_prompt & prompt, const server_tokens & tokens_new, const std::vector<common_adapter_lora_info> & lora_new, llama_context * ctx_tgt, llama_context * ctx_dft, int32_t id_slot, int32_t n_ctx_slot);
+    // LocalAI: use_disk false when the disk was already looked up with start_disk_read
+    bool load(server_prompt & prompt, const server_tokens & tokens_new, const std::vector<common_adapter_lora_info> & lora_new, llama_context * ctx_tgt, llama_context * ctx_dft, int32_t id_slot, int32_t n_ctx_slot, bool use_disk = true);
+
+    // LocalAI: the disk lookup of load() with the file read on another thread, nullptr when the disk has nothing better
+    std::shared_ptr<server_prompt_cache_disk_read> start_disk_read(const server_prompt & prompt, const server_tokens & tokens_new, const std::vector<common_adapter_lora_info> & lora_new, int32_t n_ctx_slot);
+
+    // LocalAI: moves the state of a read that ended to the RAM cache, call load() right after
+    void finish_disk_read(server_prompt_cache_disk_read & job);
 
     void update();
 
