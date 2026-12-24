@@ -6,7 +6,10 @@
 
 namespace localai_ssm_conv {
 static inline bool supported(int device) {
-#if defined(GGML_USE_HIP) || defined(GGML_USE_MUSA)
+#if defined(GGML_USE_HIP)
+    // LocalAI: 0113. Other RDNA3.5 devices have not been measured.
+    return ggml_cuda_info().devices[device].cc == GGML_CUDA_CC_OFFSET_AMD + 0x1151;
+#elif defined(GGML_USE_MUSA)
     GGML_UNUSED(device);
     return false;
 #else

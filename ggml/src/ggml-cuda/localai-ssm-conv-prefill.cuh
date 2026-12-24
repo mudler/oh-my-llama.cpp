@@ -4,8 +4,14 @@
 #include "unary.cuh"
 
 namespace localai_ssm_conv {
+#if defined(GGML_USE_HIP)
+// LocalAI: 0113. Reuse 0109's state-only kernel with the gfx1151 tile.
+constexpr int channels = 6144;
+constexpr int tile     = 64;
+#else
 constexpr int channels = 8192;
 constexpr int tile     = 16;
+#endif
 constexpr int threads  = 128;
 
 // The caller also checks the d_conv=4 window, in-place state, strides,
@@ -13,15 +19,20 @@ constexpr int threads  = 128;
 static inline bool eligible(int device, const ggml_tensor * x, const ggml_tensor * w, const ggml_tensor * store) {
     const int64_t tokens = x->ne[1];
     const int64_t seqs   = x->ne[2];
+#if defined(GGML_USE_HIP)
+    return tokens >= 128 && tokens <= 2048 && seqs >= 1 && seqs <= 2 && x->ne[0] == channels && x->ne[3] == 1 &&
+           x->nb[1] == channels*sizeof(float) &&
+#else
     return tokens >= 512 && tokens <= 2048 && seqs >= 1 && seqs <= 4 && x->ne[0] == channels && x->ne[3] == 1 &&
            (x->nb[1] == channels*sizeof(float) || x->nb[1] == 12288*sizeof(float)) &&
+#endif
            (seqs == 1 || x->nb[2] == x->nb[1]*tokens) && store->nb[1] == 3*channels*sizeof(float) &&
            ggml_is_contiguous(w) && w->ne[2] == 1 && w->ne[3] == 1 && (uintptr_t) w->data % 16 == 0 &&
            enabled(device);
 }
 
-#if !defined(GGML_USE_HIP) && !defined(GGML_USE_MUSA)
-// One thread owns a channel for up to 16 tokens. Tile zero alone reads
+#if !defined(GGML_USE_MUSA)
+// One thread owns a channel for one tile. Tile zero alone reads
 // and updates its three state entries. Later tiles read their three
 // preceding columns from x, so no tile can race with the state update.
 static __global__ void prefill(const float * __restrict__ x, const float * __restrict__ w, float * state,
@@ -63,7 +74,7 @@ static __global__ void prefill(const float * __restrict__ x, const float * __res
 
 static inline void launch(cudaStream_t stream, const ggml_tensor * x, const ggml_tensor * w,
                           const ggml_tensor * store, ggml_tensor * silu) {
-#if !defined(GGML_USE_HIP) && !defined(GGML_USE_MUSA)
+#if !defined(GGML_USE_MUSA)
     const int tokens = x->ne[1];
     const dim3 blocks(x->ne[2], channels/threads, (tokens + tile - 1)/tile);
     prefill<<<blocks, threads, 0, stream>>>((const float *) x->data, (const float *) w->data, (float *) store->data,
