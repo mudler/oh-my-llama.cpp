@@ -5,6 +5,7 @@
 #include "localai-patch-report.cuh"
 #include "localai-mmq-stream-k-order.cuh" // 0010
 #include "localai-mmvq-geom.cuh"         // 0026
+#include "localai-gdn-mma.cuh"       // 0107
 #include "localai-hc-norm.cuh"           // 0097
 #include "localai-li-small-tile.cuh"     // 0096
 #include "localai-fa-ncols2.cuh"      // 0012
@@ -143,6 +144,17 @@ const char * ggml_backend_cuda_localai_patch_report(void) {
             // The automatic choice runs it on Thor only.
             localai_report_switch(out, first, "localai_mmvq_geom",
                 info.devices[id].warp_size != 32 ? "not_used" : localai_mmvq_geom_enabled(id) ? "on" : "off");
+
+            // 0107: report the architecture gate. Only eligible prompt shapes use the kernel.
+            {
+                const int mode = localai_gdn_mma_mode();
+                const bool standard = cc == GGML_CUDA_CC_AMPERE_GA10X || cc == GGML_CUDA_CC_ADA_LOVELACE ||
+                                      cc == GGML_CUDA_CC_BLACKWELL || cc == GGML_CUDA_CC_GB10;
+                const bool extra = localai_gdn_mma_extra_device(id);
+                const bool enabled = mode != 2 && (standard || (mode != 0 && extra));
+                localai_report_switch(out, first, "localai_gdn_mma",
+                    (!standard && !extra) || !ampere_mma_available(cc) ? "not_used" : enabled ? "on" : "off");
+            }
 
             // 0096: the small-batch tile of the 4-head lightning indexer; the automatic choice runs it on GB10 and Thor.
             localai_report_switch(out, first, "localai_li_small_tile",

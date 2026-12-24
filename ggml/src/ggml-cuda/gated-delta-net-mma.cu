@@ -5,6 +5,7 @@
 #include "gated-delta-net-mma.cuh"
 #include "convert.cuh"
 #include "mma.cuh"
+#include "localai-gdn-mma.cuh" // LocalAI: 0107
 
 #include <climits>
 #include <mutex>
@@ -477,9 +478,12 @@ static gdn_path select_gdn_mma_path(int device, const ggml_cuda_gdn_mma_args<T> 
     return gdn_path::ar;
 #else
     // Enable only architectures benchmarked for this schedule. MMA support alone does not imply a speedup.
-    if (!ampere_mma_available(info.cc) ||
+    // LocalAI: add the measured SM80 and Jetson devices; 0 is upstream, none turns the kernel off.
+    const int mode = localai_gdn_mma_mode();
+    const bool extra = mode != 0 && localai_gdn_mma_extra_device(device);
+    if (mode == 2 || !ampere_mma_available(info.cc) ||
         (info.cc != GGML_CUDA_CC_AMPERE_GA10X && info.cc != GGML_CUDA_CC_ADA_LOVELACE &&
-         info.cc != GGML_CUDA_CC_BLACKWELL && info.cc != GGML_CUDA_CC_GB10)) {
+         info.cc != GGML_CUDA_CC_BLACKWELL && info.cc != GGML_CUDA_CC_GB10 && !extra)) {
         return gdn_path::ar;
     }
     // Value splitting pays off when whole heads leave at least half the SMs idle.
