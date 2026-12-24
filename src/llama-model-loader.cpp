@@ -1233,6 +1233,13 @@ struct ggml_tensor * llama_model_loader::create_tensor(
     // set below, before buft_for_tensor() runs
     bool is_lazy = false;
 
+    auto find_override = [&]() -> const llama_model_tensor_buft_override * {
+        for (auto * o = tensor_buft_overrides; o && o->pattern; ++o) {
+            if (std::regex_search(tn.str(), std::regex(o->pattern))) return o;
+        }
+        return nullptr;
+    };
+
     auto ctx_for_buft = [&](ggml_backend_buffer_type_t buft) -> ggml_context * {
         const ctx_key key { buft, is_lazy };
 
@@ -1402,32 +1409,24 @@ struct ggml_tensor * llama_model_loader::create_tensor(
 
         ggml_backend_buffer_type_t buft = nullptr;
 
-        // check overrides
-        if (tensor_buft_overrides) {
-            std::string tensor_name = tn.str();
-            for (const auto * overrides = tensor_buft_overrides; overrides->pattern != nullptr; ++overrides) {
-                std::regex pattern(overrides->pattern);
-                if (std::regex_search(tensor_name, pattern)) {
-                    if (overrides->buft == ggml_backend_cpu_buffer_type()) {
-                        // when overriding to a CPU buffer, consider the extra buffer types
-                        buft = select_weight_buft(hparams, t_meta, scale_meta, op, buft_list_cpu);
-                        if (use_mmap && !(flags & TENSOR_READ_LAZY_CPU)) {
-                            static std::once_flag once;
-                            std::call_once(once, [] {
-                                LLAMA_LOG_WARN("llama_model_loader: tensor overrides to CPU are used with mmap enabled - consider using --load-mode none for better performance\n");
-                            });
-                        }
-                    } else {
-                        buft = overrides->buft;
-                    }
-
-                    LLAMA_LOG_DEBUG("tensor %s (%zu MiB %s) buffer type overridden to %s\n",
-                            tensor_name.c_str(),
-                            ggml_nbytes(t_meta) / 1024 / 1024, ggml_type_name(t_meta->type),
-                            buft ? ggml_backend_buft_name(buft) : "none");
-                    break;
+        if (const auto * override = find_override()) {
+            if (override->buft == ggml_backend_cpu_buffer_type()) {
+                // when overriding to a CPU buffer, consider the extra buffer types
+                buft = select_weight_buft(hparams, t_meta, scale_meta, op, buft_list_cpu);
+                if (use_mmap && !(flags & TENSOR_READ_LAZY_CPU)) {
+                    static std::once_flag once;
+                    std::call_once(once, [] {
+                        LLAMA_LOG_WARN("llama_model_loader: tensor overrides to CPU are used with mmap enabled - consider using --load-mode none for better performance\n");
+                    });
                 }
+            } else {
+                buft = override->buft;
             }
+
+            LLAMA_LOG_DEBUG("tensor %s (%zu MiB %s) buffer type overridden to %s\n",
+                    tn.str().c_str(),
+                    ggml_nbytes(t_meta) / 1024 / 1024, ggml_type_name(t_meta->type),
+                    buft ? ggml_backend_buft_name(buft) : "none");
         }
 
         if (!buft) {
@@ -1527,7 +1526,14 @@ struct ggml_tensor * llama_model_loader::create_tensor(
 
     if (flags & TENSOR_READ_LAZY) {
         // the decision must not depend on the load mode, or the memory-fit pass (no_alloc, no mmap)
-        is_lazy = lazy.add(tn.str(), cur, no_alloc ? nullptr : &require_weight(tn.str().c_str()), false);
+        // A lazy CPU context is selected before normal buffer placement. Do not
+        // register a lazy range when a different buffer was explicitly requested.
+        // 0080 handles expert weights after buffer placement.
+        const auto * override = find_override();
+        if (!override || !override->buft || override->buft == ggml_backend_cpu_buffer_type()) {
+            is_lazy = lazy.add(tn.str(), cur, no_alloc ? nullptr : &require_weight(tn.str().c_str()), false);
+        }
+        if (no_alloc && is_lazy) fit_lazy.insert(tn.str());
     }
 
     ggml_tensor t_meta = *cur;

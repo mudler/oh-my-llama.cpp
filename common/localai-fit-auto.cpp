@@ -7,6 +7,7 @@
 #include "fit.h"
 #include "log.h"
 #include "gguf.h"
+#include "engram_placement.h"
 
 #include "../src/localai-stream.h"
 
@@ -188,11 +189,7 @@ static bool localai_has_gpu(const llama_model_params & mparams) {
     return false;
 }
 
-void localai_fit_auto_apply(common_params & params, llama_model_params & mparams, llama_context_params & cparams) {
-    auto & r = params.localai_fit;
-    localai_stream_set_active(false);
-    localai_moe_stream_fit_reset(); // LocalAI: patches/0083
-
+int localai_resolve_fit_stream(const common_params & params) {
     // the field wins; unset (-1), the environment variable gives the default, then auto
     int mode = params.localai_fit_stream;
     if (mode < 0) {
@@ -206,6 +203,30 @@ void localai_fit_auto_apply(common_params & params, llama_model_params & mparams
             }
         }
     }
+
+    return mode;
+}
+
+bool localai_try_engram(common_params & p, llama_model_params & mp, llama_context_params & cp, int mode) {
+    const auto m = engram_fit::inspect(p.model.get_paths());
+    if (!m.bytes && !m.skip) return false;
+    if (!engram_fit::place(m, p, mp, cp, localai_ram_available(), LOCALAI_FIT_RAM_MARGIN,
+                           mode == LOCALAI_FIT_STREAM_AUTO)) return false;
+    localai_stream_set_active(false);
+    localai_moe_stream_fit_reset();
+    p.localai_fit.fit_stream = "auto";
+    p.localai_fit.load_mode = llama_load_mode_name(mp.load_mode);
+    p.localai_fit.no_host = mp.no_host;
+    p.localai_fit.repack = mp.use_extra_bufts;
+    p.localai_fit.moe_cache_mib = cp.moe_cache_size / LOCALAI_MIB;
+    p.localai_fit.moe_cache_host_mib = mp.moe_cache_host_size / LOCALAI_MIB;
+    return true;
+}
+
+void localai_fit_auto_apply(common_params & params, llama_model_params & mparams, llama_context_params & cparams, int mode) {
+    auto & r = params.localai_fit;
+    localai_stream_set_active(false);
+    localai_moe_stream_fit_reset(); // LocalAI: patches/0083
 
     auto record = [&]() {
         r.fit_stream    = localai_fit_stream_name(mode);

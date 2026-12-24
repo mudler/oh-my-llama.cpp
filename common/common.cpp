@@ -1763,6 +1763,12 @@ void common_fit_apply(common_params & params, llama_model_params & mparams, llam
     };
 
     localai_fit_report_begin(params.localai_fit, mparams, cparams); // LocalAI: record the fit
+    const int stream_mode = localai_resolve_fit_stream(params);
+    if (localai_try_engram(params, mparams, cparams, stream_mode)) { // LocalAI: patches/0086
+        localai_fit_report_end(params.localai_fit, COMMON_PARAMS_FIT_STATUS_SUCCESS, mparams, cparams,
+                params.tensor_split, params.tensor_buft_overrides.data());
+        return;
+    }
     const int localai_fit_status = common_fit_params(params.model.get_paths(), &mparams, &cparams, // LocalAI: keep the status
         params.tensor_split,
         params.tensor_buft_overrides.data(),
@@ -1771,7 +1777,7 @@ void common_fit_apply(common_params & params, llama_model_params & mparams, llam
         has_draft || spec_mtp ? &extra : nullptr,
         params.verbosity >= LOG_LEVEL_DEBUG ? GGML_LOG_LEVEL_DEBUG : GGML_LOG_LEVEL_ERROR);
     localai_fit_report_end(params.localai_fit, localai_fit_status, mparams, cparams, params.tensor_split, params.tensor_buft_overrides.data()); // LocalAI: record the fit
-    localai_fit_auto_apply(params, mparams, cparams); // LocalAI: fit_stream (patches/0061)
+    localai_fit_auto_apply(params, mparams, cparams, stream_mode); // LocalAI: fit_stream (patches/0061)
 }
 
 common_init_result::common_init_result(common_params & params, bool model_only) :

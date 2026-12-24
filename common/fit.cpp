@@ -180,7 +180,7 @@ std::vector<common_memory_breakdown_row> common_fit_measure(
         const llama_context_params * cparams,
         uint32_t * n_ctx_train,
         uint32_t * n_ctx,
-        ggml_log_level log_level) {
+        ggml_log_level log_level, size_t * mapped_ple_bytes) {
     common_fit_log_scope log_scope(log_level);
 
     llama_model_params mparams_copy = *mparams;
@@ -204,6 +204,7 @@ std::vector<common_memory_breakdown_row> common_fit_measure(
         *n_ctx = llama_n_ctx(ctx.get());
     }
 
+    if (mapped_ple_bytes) *mapped_ple_bytes = llama_fit_mapped_ple_bytes(model.get());
     return common_memory_breakdown_rows(ctx.get());
 }
 

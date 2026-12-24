@@ -16,6 +16,9 @@
 // llama architecture queries
 //
 
+// Stored bytes of the architecture-marked PLE in the no_alloc lazy CPU buffer.
+LLAMA_API size_t llama_fit_mapped_ple_bytes(const llama_model * model);
+
 // all the LLM architectures known to the library
 LLAMA_API std::vector<llm_arch> llama_arch_all();
 

@@ -2805,6 +2805,7 @@ common_params_context common_params_parser_init(common_params & params, llama_ex
             else if (value == "auto") { params.lazy_mode = LLAMA_LAZY_MODE_AUTO; }
             else if (value == "off")  { params.lazy_mode = LLAMA_LAZY_MODE_OFF;  }
             else { throw std::invalid_argument("invalid value"); }
+            params.localai_lazy_explicit = true; // LocalAI: patches/0086
         }
     ).set_env("LLAMA_ARG_LAZY_MODE"));
     add_opt(common_arg(

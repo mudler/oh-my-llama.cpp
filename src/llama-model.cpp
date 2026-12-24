@@ -2034,6 +2034,10 @@ bool llama_model_base::load_tensors(llama_model_loader & ml) {
 
     ml.done_getting_tensors();
 
+    if (per_layer_tok_embd && ml.fit_lazy.count(per_layer_tok_embd->name)) {
+        fit_mapped_ple_bytes = ggml_nbytes(per_layer_tok_embd);
+    }
+
     if (per_layer_tok_embd && ml.lazy.has(per_layer_tok_embd)) {
         LLAMA_LOG_INFO("%s: enabling prefetch for '%s'\n", __func__, per_layer_tok_embd->name);
 
@@ -3780,6 +3784,10 @@ int32_t llama_model_desc(const llama_model * model, char * buf, size_t buf_size)
 
 llama_ftype llama_model_ftype(const llama_model * model) {
     return model->ftype();
+}
+
+size_t llama_fit_mapped_ple_bytes(const llama_model * model) {
+    return model->fit_mapped_ple_bytes;
 }
 
 uint64_t llama_model_size(const llama_model * model) {

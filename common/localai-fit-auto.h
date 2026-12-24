@@ -40,4 +40,9 @@ enum localai_fit_stream_mode {
 int localai_fit_stream_from_str(const std::string & value);
 
 // runs after common_fit_params() in common_fit_apply()
-void localai_fit_auto_apply(common_params & params, llama_model_params & mparams, llama_context_params & cparams);
+void localai_fit_auto_apply(common_params & params, llama_model_params & mparams, llama_context_params & cparams, int mode);
+
+// Try the bundled engram placement before the general fit changes the request.
+bool localai_try_engram(common_params & params, llama_model_params & mparams, llama_context_params & cparams, int mode);
+
+int localai_resolve_fit_stream(const common_params & params);
