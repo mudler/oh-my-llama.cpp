@@ -1314,6 +1314,8 @@ static void mul_mat_vec_q_moe_launch(
     }
 }
 
+#include "localai-mmvq-moe-group.cuh" // LocalAI: MUL_MAT_ID for 2-8 tokens reads each expert once (0016)
+
 template <ggml_type type>
 static void mul_mat_vec_q_switch_ncols_dst(
         const void * vx, const void * vy, const int32_t * ids, const ggml_cuda_mm_fusion_args_device fusion, void * dst,
@@ -1404,6 +1406,11 @@ static void mul_mat_vec_q_switch_ncols_dst(
         return idle * 8 <= iters_wide * 2;
     };
 
+    if (has_ids && ncols_dst > 1 && type_dst == GGML_TYPE_F32 && localai_mul_mat_vec_q_moe_group_launch<type>( // LocalAI: grouped by expert (0016), F32 results only
+            vx, vy, ids, fusion, (float *) dst, ncols_x, nchannels_y_fd, nrows_x, stride_row_x, stride_col_y, stride_col_dst, stride_channel_x, // LocalAI
+            stride_channel_y, stride_channel_dst, ncols_dst, nchannels_dst, ids_stride, warp_size, cc, stream)) { // LocalAI
+        return; // LocalAI
+    }
     if (has_ids && ncols_dst > 1) {
         // Multi-token MUL_MAT_ID path - dedicated MoE kernel
         mul_mat_vec_q_moe_launch<type>(
