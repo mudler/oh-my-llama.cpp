@@ -57,6 +57,7 @@
 #include "ggml-cuda/tsembd.cuh"
 #include "ggml-cuda/unary.cuh"
 #include "ggml-cuda/upscale.cuh"
+#include "ggml-cuda/localai-patch-report.cuh" // LocalAI: patch report
 #include "ggml-cuda/wkv.cuh"
 #include "ggml-cuda/gla.cuh"
 #include "ggml-cuda/gated_delta_net.cuh"
@@ -4299,6 +4300,9 @@ static void * ggml_backend_cuda_reg_get_proc_address(ggml_backend_reg_t reg, con
     if (strcmp(name, "ggml_backend_get_features") == 0) {
         return (void *)ggml_backend_cuda_get_features;
     }
+    if (strcmp(name, "ggml_backend_localai_patch_report") == 0) { // LocalAI: what the patches do per device
+        return (void *)ggml_backend_cuda_localai_patch_report;   // LocalAI
+    }                                                             // LocalAI
     return nullptr;
 }
 

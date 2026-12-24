@@ -1825,3 +1825,25 @@ void ggml_cuda_op_mul_mat_vec_q(
 
     GGML_UNUSED_VARS(src1, dst, src1_ddf_i, src1_ncols, src1_padded_row_size);
 }
+
+// LocalAI: the types 0016 runs for on a GPU, for the patch report (localai-patch-report.cu).
+#include "localai-patch-report.cuh" // LocalAI
+int localai_moe_group_small_types(int cc, char * buf, size_t size) { // LocalAI
+    static const struct { ggml_type type; const char * name; } types[] = {
+        { GGML_TYPE_Q4_0, "q4_0" }, { GGML_TYPE_Q4_1, "q4_1" }, { GGML_TYPE_Q5_0, "q5_0" }, { GGML_TYPE_Q5_1, "q5_1" },
+        { GGML_TYPE_Q8_0, "q8_0" }, { GGML_TYPE_MXFP4, "mxfp4" }, { GGML_TYPE_Q2_K, "q2_k" }, { GGML_TYPE_Q3_K, "q3_k" },
+        { GGML_TYPE_Q4_K, "q4_k" }, { GGML_TYPE_Q5_K, "q5_k" }, { GGML_TYPE_Q6_K, "q6_k" },
+        { GGML_TYPE_IQ4_NL, "iq4_nl" }, { GGML_TYPE_IQ4_XS, "iq4_xs" },
+    };
+    std::string out;
+    for (const auto & t : types) {
+        if (localai_moe_group_type_supported(t.type) && localai_moe_group_small_enabled(t.type, cc)) {
+            out += out.empty() ? "" : ",";
+            out += t.name;
+        }
+    }
+    if (size > 0) {
+        snprintf(buf, size, "%s", out.c_str());
+    }
+    return localai_moe_group_small_mode();
+}
