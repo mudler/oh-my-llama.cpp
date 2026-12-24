@@ -2329,6 +2329,14 @@ struct common_speculative_impl_draft_mtp : public common_speculative_impl {
                 continue;
             }
 
+            // LocalAI: skip only proposal generation. process() still catches
+            // up the draft context and accept() selects the verified row.
+            if (dp.lookup) {
+                dp.result_q = nullptr;
+                *dp.result = *dp.lookup;
+                continue;
+            }
+
             n_drafting++;
             drafting[seq_id] = true;
             // greedy drafting leaves no candidates behind, so the verifier falls back to sample-and-match

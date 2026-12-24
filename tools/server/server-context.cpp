@@ -1,4 +1,5 @@
 #include "server-context.h"
+#include "mtp_lookup.h" // LocalAI: optional history proposals for automatic MTP
 #include "serving_policy.h" // LocalAI paged serving, see backend/cpp/llama-cpp/PATCHES.md in LocalAI
 #include "draft_policy.h" // LocalAI: adaptive draft length (spec_adaptive)
 #include "ngram_gate.h"   // LocalAI: n-gram drafting by default, with a self-off rule (ngram_auto)
@@ -1773,6 +1774,19 @@ private:
                     }
                 }
                 spec.reset(common_speculative_init(params_base.speculative, params_base.n_parallel));
+
+                // LocalAI: keep explicit draft lengths, thresholds and other
+                // proposal types untouched. Avoid full checkpoint replays.
+                const auto & sp = params_base.speculative;
+                spec_lookup_enabled = mtp_lookup::enabled(std::getenv("LLAMA_LOCALAI_MTP_LOOKUP")) &&
+                    spec && ctx_dft && params_base.spec_auto && sp.draft.n_max > 0 &&
+                    params_base.n_parallel == 1 && params_base.spec_auto_len == 0 && params_base.spec_auto_p_min &&
+                    sp.types.size() == 1 && sp.types.front() == COMMON_SPECULATIVE_TYPE_DRAFT_MTP &&
+                    !sp.has_synth() && !sp.draft.probabilistic && sp.draft.n_min == 0 && !mctx &&
+                    llama_get_model(ctx_dft) == llama_get_model(ctx_tgt) &&
+                    llama_model_n_layer_nextn(llama_get_model(ctx_dft)) == 1 && llama_get_ctx_other(ctx_dft) != ctx_tgt &&
+                    (ctx_tgt_seq_rm_type == COMMON_CONTEXT_SEQ_RM_TYPE_PART ||
+                     (ctx_tgt_seq_rm_type == COMMON_CONTEXT_SEQ_RM_TYPE_RS && llama_n_rs_seq(ctx_tgt) >= (uint32_t) sp.draft.n_max));
                 if (spec && !ctx_dft && ngram_gate::current_mode().on) { // LocalAI: ngram_auto
                     spec_ngram_only = true;
                     for (const auto t : params_base.speculative.types) {
@@ -2471,6 +2485,8 @@ private:
         }
     }
     bool    spec_paused_now = false; // LocalAI: drafting paused by spec_max_streams
+    bool spec_lookup_enabled = false; // LocalAI: single-slot MTP only
+    mtp_lookup::policy spec_lookup;
     draft_policy::policy spec_policy;  // LocalAI: spec_adaptive draft lengths
     ngram_gate::gate spec_gate;        // LocalAI: ngram_auto self-off rule, per slot
     struct spec_gate_verify { int32_t slot; int64_t task; int32_t n_draft; int32_t n_accepted; bool rolled_back; };
@@ -5004,6 +5020,9 @@ private:
                 break; // stop any further processing
             }
         }
+        if (spec_lookup_enabled) {
+            spec_lookup.finish(ggml_time_us(), batch.size() == spec_n_decode); // LocalAI: include verification cost
+        }
         spec_policy.observe_step(ggml_time_us() - t_step, batch.size(), batch.size() == spec_n_decode); // LocalAI: spec_adaptive
         if (spec_ngram_only && batch.size() == spec_n_decode && spec_n_decode > 0) { // LocalAI: ngram_auto
             spec_gate.observe_step(spec_gate_streams, spec_n_decode - spec_gate_streams, ggml_time_us() - t_step);
@@ -5365,6 +5384,13 @@ private:
                             /* .temp     = */ slot.task->params.sampling.temp,
                             /* .seed     = */ slot.task->params.sampling.seed,
                         };
+                        // LocalAI: never exceed the scheduler's length or a request's remaining budget.
+                        const auto & sampling = slot.task->params.sampling;
+                        if (spec_lookup_enabled && !slot.truncated && sampling.n_probs == 0 && sampling.grammar.empty()) {
+                            auto & dp = common_speculative_get_draft_params(spec.get(), slot.id);
+                            const int cap = std::min(dp.n_max, params_base.speculative.draft.n_max);
+                            dp.lookup = spec_lookup.begin(slot.task->id, ggml_time_us(), slot.spec_prompt, slot.task->n_tokens(), slot.sampled, cap);
+                        }
                         slot.spec_draft_p.clear(); // LocalAI: spec_adaptive reads the drafter probabilities
                         common_speculative_get_draft_params(spec.get(), slot.id).result_p = params_base.spec_adaptive ? &slot.spec_draft_p : nullptr;
                         // LocalAI: spec_auto. Automatic's MTP p_min stops drafts early; with several streams that was
@@ -6746,6 +6772,14 @@ private:
                 spec_vocab_tokens += (int32_t) accepted.size(); // LocalAI: spec_vocab_trim auto
                 if (params_base.spec_adaptive && !slot.spec_is_replay && synth_probs.empty()) { // LocalAI: spec_adaptive
                     spec_policy.observe_accept(slot.id, (int32_t) n_draft, (int32_t) accepted.size() - 1, slot.spec_draft_p.size() >= n_draft ? slot.spec_draft_p.data() : nullptr);
+                }
+                if (spec_lookup_enabled && !slot.spec_is_replay) {
+                    spec_lookup.verify((int) n_draft, (int) accepted.size() - 1); // LocalAI: before any replay
+                    // A lookup never ran the MTP vocabulary head. This single-slot
+                    // step must not count towards the head choice.
+                    if (common_speculative_get_draft_params(spec.get(), slot.id).lookup) {
+                        spec_vocab_tokens = 0;
+                    }
                 }
                 if (spec_ngram_only && !slot.spec_is_replay && synth_probs.empty()) { // LocalAI: ngram_auto, applied once the step is timed
                     spec_gate_pending.push_back({ slot.id, slot.task->id, (int32_t) n_draft, (int32_t) accepted.size() - 1, false });
