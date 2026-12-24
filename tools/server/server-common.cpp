@@ -844,6 +844,11 @@ std::string server_tokens::detokenize(const llama_context * ctx, bool special) c
 }
 
 size_t server_tokens::get_common_prefix(const server_tokens & b) const {
+    // prompts of different cache namespaces share nothing (LocalAI)
+    if (!any_salt && !b.any_salt && salt != b.salt) {
+        return 0;
+    }
+
     const size_t max_idx = std::min(tokens.size(), b.tokens.size());
 
     if (!has_mtmd) {
@@ -958,10 +963,33 @@ bool server_tokens::validate(const struct llama_context * ctx) const {
     return n_media == map_idx_to_media.size();
 }
 
+void server_tokens::set_cache_key(const prompt_hash & salt_new, bool persist_new, size_t n_kept) {
+    persist  = persist_new && (n_kept == 0 || (persist && !any_salt));
+    salt     = salt_new;
+    any_salt = false;
+}
+
+void server_tokens::set_any_salt() {
+    any_salt = true;
+    persist  = false;
+}
+
+std::vector<std::array<uint64_t, 3>> server_tokens::get_media_marks() const {
+    std::vector<std::array<uint64_t, 3>> res;
+    for (const auto & [idx, chunk] : map_idx_to_media) {
+        const std::string_view id = mtmd_input_chunk_get_id(chunk.get());
+        res.push_back({ (uint64_t) idx, (uint64_t) mtmd_input_chunk_get_n_tokens(chunk.get()), (uint64_t) std::hash<std::string_view>()(id) });
+    }
+    return res;
+}
+
 server_tokens server_tokens::clone() const {
     server_tokens res;
     res.has_mtmd = has_mtmd;
     res.tokens   = tokens;
+    res.salt     = salt;
+    res.persist  = persist;
+    res.any_salt = any_salt;
     for (auto it = map_idx_to_media.begin(); it != map_idx_to_media.end(); ++it) {
         size_t idx = it->first;
         const mtmd::input_chunk_ptr & chunk = it->second;

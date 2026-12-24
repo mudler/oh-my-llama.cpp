@@ -1241,6 +1241,16 @@ public:
         metrics.reset_bucket();
     }
 
+    // LocalAI: the disk prompt cache is on
+    bool has_prompt_cache_disk() const {
+        return prompt_cache && prompt_cache->disk;
+    }
+
+    // LocalAI: saves the prompt cache to disk until deadline_us, call only once the server loop has stopped
+    void save_prompt_cache(int64_t deadline_us) {
+        flush_prompt_cache(deadline_us);
+    }
+
 private:
     // note: accessing these fields outside of this class is not thread-safe
     // use server_context methods instead
@@ -1317,22 +1327,26 @@ private:
     int64_t t_last_load_progress_ms = 0;
 
     // keeps the prompts for the next start, the idle slots included
-    void flush_prompt_cache() {
-        if (!prompt_cache || !prompt_cache->disk) {
+    // LocalAI: until deadline_us (ggml_time_us(), 0 = no deadline), once per loaded model
+    void flush_prompt_cache(int64_t deadline_us = 0) {
+        if (!prompt_cache || !prompt_cache->disk || prompt_cache->flushed) {
             return;
         }
 
         for (auto & slot : slots) {
-            if (!slot.is_processing()) {
+            // LocalAI: only the slots worth a write that are not on disk yet: copying a large slot that
+            // the background writer already saved would spend the unload deadline for nothing
+            if (!slot.is_processing() && prompt_cache->disk->wants_write_behind(slot.prompt.tokens)) {
                 slot.prompt_save(*prompt_cache);
             }
         }
 
-        prompt_cache->flush_to_disk();
+        prompt_cache->flush_to_disk(deadline_us);
     }
 
     void destroy() {
-        flush_prompt_cache();
+        // LocalAI: bounded, so a stop never races the next model load for long
+        flush_prompt_cache(ggml_time_us() + 3000000);
 
         spec.reset();
         spec_init.reset();
@@ -1890,6 +1904,26 @@ private:
                         params_base.cache_disk_path, server_prompt_cache_disk_compat(params_base, id_tgt, id_dft), limit_size, mctx != nullptr);
                 prompt_cache->disk->min_tokens = params_base.cache_disk_min_tokens;
                 prompt_cache->disk->lora       = params_base.lora_adapters;
+
+                // LocalAI: retention, gating and the writer thread
+                server_prompt_cache_disk_opts disk_opts;
+                disk_opts.ttl_s       = params_base.cache_disk_ttl_s;
+                disk_opts.ns_quota    = 1024ull*1024ull*std::max(0, params_base.cache_disk_ns_quota_mib);
+                disk_opts.read_bps    = params_base.cache_disk_read_mbps * 1e6;
+                disk_opts.queue_limit = params_base.cache_disk_async ? prompt_cache_policy::queue_limit(prompt_cache->limit_size) : 0;
+                disk_opts.free_space.low      = (uint64_t) std::max(0, params_base.cache_disk_low_free_mib) << 20;
+                disk_opts.free_space.critical = (uint64_t) std::max(0, params_base.cache_disk_crit_free_mib) << 20;
+                disk_opts.min_reuse   = (uint32_t) std::max(1, params_base.cache_disk_min_reuse);
+                disk_opts.max_ckpt    = (size_t) std::max(0, params_base.cache_disk_max_ckpt);
+                disk_opts.overhead_s  = std::max(0, params_base.cache_disk_overhead_ms) / 1000.0;
+                // after a background write, wake the loop: while idle it does not run, and the next
+                // entry is handed over from the idle hook
+                prompt_cache->disk->on_written = [this]() {
+                    server_task task(SERVER_TASK_TYPE_NEXT_RESPONSE);
+                    task.id = queue_tasks.get_new_id();
+                    queue_tasks.post(std::move(task));
+                };
+                prompt_cache->disk->configure(disk_opts);
             }
         } else {
             SRV_TRC("%s", "prompt cache is disabled - use `--cache-ram N` to enable it\n");
@@ -3219,6 +3253,11 @@ private:
     }
 
     void send_final_response(server_slot & slot) {
+        // LocalAI: the prompt speed decides whether reading a prompt from disk beats computing it
+        if (prompt_cache && prompt_cache->disk) {
+            prompt_cache->disk->observe_prefill(slot.stats.n_prompt_processed, slot.stats.t_prompt_ms() / 1e3);
+        }
+
         auto res = std::make_unique<server_task_result_cmpl_final>();
 
         res->id      = slot.task->id;
@@ -4398,6 +4437,9 @@ private:
 
                         slot->prompt.clear();
                         slot->prompt.tokens = std::move(restored);
+
+                        // LocalAI: a slot file has no cache namespace, the next task adopts it and it is never persisted
+                        slot->prompt.tokens.set_any_salt();
                     } catch (const std::exception & err) {
                         slot->prompt_clear();
                         send_error(task, std::string("Unable to restore slot: ") + err.what(), ERROR_TYPE_INVALID_REQUEST);
@@ -4655,6 +4697,21 @@ private:
                 SRV_TRC("%s", "all slots are idle\n");
 
                 metrics_flush_idle();
+
+                // LocalAI: write the prompts worth keeping now, in the background, so an unload has
+                // little left to save; the idle slots go to the RAM cache first (no-op if already there)
+                if (prompt_cache && prompt_cache->disk) {
+                    for (auto & slot : slots) {
+                        if (!slot.is_processing() && slot.prompt.n_tokens() > 0 &&
+                                are_lora_equal(slot.prompt.lora, prompt_cache->disk->lora) &&
+                                prompt_cache->disk->wants_write_behind(slot.prompt.tokens)) {
+                            if (slot.prompt_save(*prompt_cache)) {
+                                prompt_cache->update();
+                            }
+                        }
+                    }
+                    prompt_cache->write_behind();
+                }
 
                 return; // skip further processing
 
@@ -5526,6 +5583,12 @@ private:
                         metrics.add_prompt_cached(n_past);
 
                         slot.prompt.tokens.keep_first(n_past);
+
+                        // LocalAI: the slot takes the cache namespace of the task, n_past is 0 when it differs
+                        slot.prompt.tokens.set_cache_key(input_tokens.get_salt(), input_tokens.get_persist(), n_past);
+                        if (prompt_cache && prompt_cache->disk) {
+                            prompt_cache->disk->observe_prompt(input_tokens);
+                        }
 
                         // this is to signal the client that the request has started processing
                         if (slot.task->params.stream) {

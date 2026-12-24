@@ -703,6 +703,15 @@ struct common_params {
     std::string cache_disk_path;             // directory of the disk prompt cache, empty = disabled
     int32_t cache_disk_max_size_mib = -1;       // -1 = no limit
     int32_t cache_disk_min_tokens = 1024;          // shorter prompts are not saved to disk
+    int64_t cache_disk_ttl_s        = 0;        // LocalAI: entries unused for longer are deleted, 0 = never
+    int32_t cache_disk_ns_quota_mib = 0;        // LocalAI: per cache namespace, 0 = no quota
+    double  cache_disk_read_mbps    = 0;        // LocalAI: cold read speed of the directory in MB/s, 0 = unknown
+    bool    cache_disk_async        = false;    // LocalAI: write from a thread of its own
+    int32_t cache_disk_low_free_mib  = 0;       // LocalAI: low free-space watermark, 0 = max(15%, 10 GiB)
+    int32_t cache_disk_crit_free_mib = 0;       // LocalAI: critical free-space watermark, 0 = 5%
+    int32_t cache_disk_min_reuse     = 2;       // LocalAI: requests that must share a prefix before it is written
+    int32_t cache_disk_max_ckpt      = 3;       // LocalAI: checkpoints kept per file
+    int32_t cache_disk_overhead_ms   = 50;      // LocalAI: fixed cost of one load in the gate
 
     // llama-connect params
     bool        server_connect      = false;

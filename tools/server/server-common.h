@@ -173,6 +173,13 @@ struct server_tokens {
 
 private: // disallow accessing these members directly, risking out-of-sync
 
+    // cache key (LocalAI): the salt keeps the prompts of different cache namespaces from ever sharing a prefix
+    // persist: false when a token came from a request that must not reach a persistent cache
+    // any_salt: tokens of a restored slot file or of a file on the disk cache, any task can reuse them
+    prompt_hash salt     = {};
+    bool        persist  = true;
+    bool        any_salt = false;
+
     // map a **start** index in tokens to the image chunk
     // note: the order need to be in-sync with tokens
     std::map<size_t, mtmd::input_chunk_ptr> map_idx_to_media;
@@ -270,6 +277,23 @@ public:
 
     // hash of the text tokens and the media ids
     prompt_hash get_hash() const;
+
+    // LocalAI: cache namespace of the prompt, the tokens of another namespace share no prefix with it
+    const prompt_hash & get_salt() const { return salt; }
+    bool get_persist() const { return persist; }
+
+    // adopt the cache key of a new task, n_kept: tokens kept from the current prompt
+    // a prompt stays persistable only while every kept token came from a persistable task
+    void set_cache_key(const prompt_hash & salt_new, bool persist_new, size_t n_kept);
+
+    // marks tokens that any task can reuse (a restored slot file, a file of the disk cache), never persisted as they are
+    void set_any_salt();
+
+    // LocalAI: the tokens as they are (a media chunk is LLAMA_TOKEN_NULL on each of its positions), unlike get_tokens() also with media
+    const llama_tokens & get_tokens_raw() const { return tokens; }
+
+    // LocalAI: {start index, n tokens, hash of the id} of every media chunk, for the reuse counter of the disk cache
+    std::vector<std::array<uint64_t, 3>> get_media_marks() const;
 
     // split the tokens into message spans, skipping over media chunks
     common_chat_msg_spans find_message_spans(const common_chat_msg_delimiters & delims) const;
@@ -541,6 +565,15 @@ struct server_prompt_cache_disk_stats {
     uint64_t size_loaded  = 0; // in bytes
     uint64_t t_save       = 0; // in microseconds
     uint64_t t_load       = 0; // in microseconds
+
+    // LocalAI
+    uint64_t n_expired         = 0; // files removed after their ttl
+    uint64_t n_quota_evictions = 0; // files removed to keep a namespace under its quota
+    uint64_t n_queue_drops     = 0; // states dropped because the write queue was full
+    uint64_t n_skipped         = 0; // states not saved: not persistable, too short, or the disk too slow
+    uint64_t n_busy            = 0; // lookups skipped while the writer held the directory
+    uint64_t n_low_disk        = 0; // writes skipped and files removed for low free disk space
+    int32_t  level             = 0; // free disk space: 0 ok, 1 low (writes paused), 2 critical (disk tier off)
 
     // current state of the directory, the files of other models included
     uint64_t n_files = 0;
