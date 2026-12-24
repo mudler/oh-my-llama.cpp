@@ -5,6 +5,7 @@
 #include "localai-patch-report.cuh"
 #include "localai-mmq-stream-k-order.cuh" // 0010
 #include "localai-mmvq-geom.cuh"         // 0026
+#include "localai-ssm-conv-policy.cuh"   // 0109
 #include "localai-gdn-mma.cuh"       // 0107
 #include "localai-hc-norm.cuh"           // 0097
 #include "localai-li-small-tile.cuh"     // 0096
@@ -144,6 +145,10 @@ const char * ggml_backend_cuda_localai_patch_report(void) {
             // The automatic choice runs it on Thor only.
             localai_report_switch(out, first, "localai_mmvq_geom",
                 info.devices[id].warp_size != 32 ? "not_used" : localai_mmvq_geom_enabled(id) ? "on" : "off");
+
+            // 0109: device policy. Each prefill also has to match the graph and layout.
+            localai_report_switch(out, first, "localai_ssm_conv_prefill",
+                !localai_ssm_conv::supported(id) ? "not_used" : localai_ssm_conv::enabled(id) ? "on" : "off");
 
             // 0107: report the architecture gate. Only eligible prompt shapes use the kernel.
             {

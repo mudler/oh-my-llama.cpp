@@ -18,6 +18,7 @@
 #include "snake.cuh"
 #include "softcap.cuh"
 #include "ssm-conv.cuh"
+#include "localai-ssm-conv-prefill.cuh" // LocalAI: 0109
 #include "ssm-scan.cuh"
 #include "topk-moe.cuh"
 #include "unary.cuh"
@@ -1625,6 +1626,12 @@ static int ggml_cuda_try_fuse_ssm_conv_state(ggml_backend_cuda_context * cuda_ct
         if (ggml_cuda_tensors_overlap(silu, src) || (src != state && ggml_cuda_tensors_overlap(store, src))) {
             return 0;
         }
+    }
+
+    // LocalAI: 0109. Long prompt batches of the shapes it supports: its kernel; any other batch: the upstream tiled kernel.
+    if (n_t > 32 && localai_ssm_conv::eligible(cuda_ctx->device, x, w, store)) {
+        localai_ssm_conv::launch(cuda_ctx->stream(), x, w, store, silu);
+        return n - 1;
     }
 
     ggml_cuda_ssm_conv_state args = {};

@@ -1,0 +1,75 @@
+#pragma once
+
+#include "localai-ssm-conv-policy.cuh"
+#include "unary.cuh"
+
+namespace localai_ssm_conv {
+constexpr int channels = 8192;
+constexpr int tile     = 16;
+constexpr int threads  = 128;
+
+// The caller also checks the d_conv=4 window, in-place state, strides,
+// consumers of all skipped nodes and overlap with the output and store.
+static inline bool eligible(int device, const ggml_tensor * x, const ggml_tensor * w, const ggml_tensor * store) {
+    const int64_t tokens = x->ne[1];
+    const int64_t seqs   = x->ne[2];
+    return tokens >= 512 && tokens <= 2048 && seqs >= 1 && seqs <= 4 && x->ne[0] == channels && x->ne[3] == 1 &&
+           (x->nb[1] == channels*sizeof(float) || x->nb[1] == 12288*sizeof(float)) &&
+           (seqs == 1 || x->nb[2] == x->nb[1]*tokens) && store->nb[1] == 3*channels*sizeof(float) &&
+           ggml_is_contiguous(w) && w->ne[2] == 1 && w->ne[3] == 1 && (uintptr_t) w->data % 16 == 0 &&
+           enabled(device);
+}
+
+#if !defined(GGML_USE_HIP) && !defined(GGML_USE_MUSA)
+// One thread owns a channel for up to 16 tokens. Tile zero alone reads
+// and updates its three state entries. Later tiles read their three
+// preceding columns from x, so no tile can race with the state update.
+static __global__ void prefill(const float * __restrict__ x, const float * __restrict__ w, float * state,
+                               float * __restrict__ y, int tokens, int stride) {
+    const int c     = blockIdx.y*threads + threadIdx.x;
+    const int seq   = blockIdx.x;
+    const int start = blockIdx.z*tile;
+    const int sc    = (seq*channels + c)*3;
+
+    const float * p   = x + seq*stride*tokens + c;
+    float *       out = y + seq*channels*tokens + c;
+    const float4 taps = reinterpret_cast<const float4 *>(w)[c];
+
+    float a = start ? p[(start - 3)*stride] : state[sc];
+    float b = start ? p[(start - 2)*stride] : state[sc + 1];
+    float d = start ? p[(start - 1)*stride] : state[sc + 2];
+#pragma unroll 4
+    for (int i = start; i < min(start + tile, tokens); ++i) {
+        const float e = p[i*stride];
+        // Match ssm_conv_long_token_f32, including the zero bias.
+        float sum = 0.0f;
+        sum += a*taps.x;
+        sum += b*taps.y;
+        sum += d*taps.z;
+        sum += e*taps.w;
+        sum += 0.0f;
+        out[i*channels] = ggml_cuda_op_silu_single(sum);
+        a = b;
+        b = d;
+        d = e;
+    }
+    if (start == 0) {
+        state[sc]     = p[(tokens - 3)*stride];
+        state[sc + 1] = p[(tokens - 2)*stride];
+        state[sc + 2] = p[(tokens - 1)*stride];
+    }
+}
+#endif
+
+static inline void launch(cudaStream_t stream, const ggml_tensor * x, const ggml_tensor * w,
+                          const ggml_tensor * store, ggml_tensor * silu) {
+#if !defined(GGML_USE_HIP) && !defined(GGML_USE_MUSA)
+    const int tokens = x->ne[1];
+    const dim3 blocks(x->ne[2], channels/threads, (tokens + tile - 1)/tile);
+    prefill<<<blocks, threads, 0, stream>>>((const float *) x->data, (const float *) w->data, (float *) store->data,
+                                           (float *) silu->data, tokens, x->nb[1]/sizeof(float));
+#else
+    GGML_UNUSED_VARS(stream, x, w, store, silu);
+#endif
+}
+} // namespace localai_ssm_conv
