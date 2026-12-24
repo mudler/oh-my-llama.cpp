@@ -1331,6 +1331,10 @@ static void mul_mat_vec_q_moe_launch(
 #include "localai-mmvq-geom-launch.cuh" // LocalAI: Thor launch geometry (0026)
 #include "localai-mmvq-nvfp4-geom.cuh" // LocalAI: one warp per row for NVFP4 experts (0149)
 
+#if !defined(GGML_USE_HIP) && !defined(GGML_USE_MUSA)
+#include "localai-mxfp4-gb10.cuh"
+#endif
+
 template <ggml_type type>
 static void mul_mat_vec_q_switch_ncols_dst(
         const void * vx, const void * vy, const int32_t * ids, const ggml_cuda_mm_fusion_args_device fusion, void * dst,
@@ -1443,6 +1447,24 @@ static void mul_mat_vec_q_switch_ncols_dst(
             device, warp_size, stream)) { // LocalAI
         return; // LocalAI
     }
+
+#if !defined(GGML_USE_HIP) && !defined(GGML_USE_MUSA)
+    if constexpr (type == GGML_TYPE_MXFP4) {
+        if (cc == GGML_CUDA_CC_GB10 && localai_mxfp4_gb10_enabled() && ids && type_dst == GGML_TYPE_F32 &&
+            nsamples_x == 1 && nsamples_dst == 1 && nrows_dst == nrows_x &&
+            !fusion.gate && !fusion.x_bias && !fusion.gate_bias && !fusion.x_scale && !fusion.gate_scale && !fusion.shared_up &&
+            localai_mxfp4_gb10_shape(ncols_x, nrows_x, ncols_dst, nchannels_x, nchannels_y, nchannels_dst,
+                                      stride_row_x, stride_channel_x, stride_channel_y, stride_channel_dst)) {
+            const bool up = ncols_x == 768;
+            const dim3 grid(up ? 2048 : 768, nchannels_dst);
+            const dim3 block(32, up ? 3 : 8, up ? 2 : 1);
+            const ggml_cuda_kernel_launch_params params(grid, block, 0, stream);
+            ggml_cuda_kernel_launch(up ? localai_mxfp4_gb10<768, 2, 3> : localai_mxfp4_gb10<4096, 1, 8>,
+                                    params, (const block_mxfp4 *) vx, (const block_q8_1 *) vy, ids, (float *) dst, stride_channel_y);
+            return;
+        }
+    }
+#endif
 
     if (type_dst == GGML_TYPE_F32 && localai_mmvq_geom_launch<type>(vx, vy, ids, fusion, (float *) dst, ncols_x, nchannels_y_fd, nrows_x, stride_row_x, stride_col_y, // LocalAI: Thor geometry (0026)
             stride_col_dst, channel_ratio_fd, stride_channel_x, stride_channel_y, stride_channel_dst, sample_ratio_fd, // LocalAI

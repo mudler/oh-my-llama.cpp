@@ -14,6 +14,7 @@
 #include "localai-li-small-tile.cuh"     // 0096
 #include "localai-fa-ncols2.cuh"      // 0012
 #include "localai-pdl-stage.cuh"      // 0014
+#include "localai-mxfp4-gb10.h"
 #include "localai-expert-prefetch.cuh" // 0120
 #include "localai-int8-dense-policy.cuh" // 0122
 #include "localai-moe-group-range.cuh" // 0121
@@ -152,6 +153,9 @@ const char * ggml_backend_cuda_localai_patch_report(void) {
             // The automatic choice runs it on Thor only.
             localai_report_switch(out, first, "localai_mmvq_geom",
                 info.devices[id].warp_size != 32 ? "not_used" : localai_mmvq_geom_enabled(id) ? "on" : "off");
+
+            localai_report_switch(out, first, "localai_mxfp4_gb10",
+                cc != GGML_CUDA_CC_GB10 ? "not_used" : localai_mxfp4_gb10_enabled() ? "on" : "off");
 
             // 0120: the prefetch of the expert rows; the automatic choice runs it on GB10 only.
             localai_report_switch(out, first, "localai_expert_pf",
