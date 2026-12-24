@@ -438,6 +438,9 @@ struct common_speculative_impl_draft_simple : public common_speculative_impl {
                 if (dp.result_q) {
                     dp.result_q->emplace_back(cur_p->data, cur_p->data + cur_p->size);
                 }
+                if (dp.result_p) {
+                    dp.result_p->push_back(cur_p->data[0].p); // LocalAI: spec_adaptive
+                }
 
                 if ((params.n_max <= (int) result.size()) ||
                     (dp.n_max > 0 && dp.n_max <= (int) result.size())) {
@@ -884,8 +887,11 @@ struct common_speculative_impl_draft_eagle3 : public common_speculative_impl {
                 auto & result = *dp.result;
 
                 result.push_back(id);
+                if (dp.result_p) {
+                    dp.result_p->push_back(cur_p->data[0].p); // LocalAI: spec_adaptive
+                }
 
-                if (params.n_max <= (int) result.size()) {
+                if (params.n_max <= (int) result.size() || (dp.result_p && dp.n_max > 0 && dp.n_max <= (int) result.size())) { // LocalAI: stop at the chosen length
                     drafting[seq_id] = false;
                     n_drafting--;
                     continue;
@@ -1402,6 +1408,9 @@ public:
                 common_sampler_accept(smpl, id, true);
 
                 result.push_back(id);
+                if (dp.result_p) {
+                    dp.result_p->push_back(cur_p->data[0].p); // LocalAI: spec_adaptive
+                }
             }
 
             if (result.size() < (size_t) params.n_min) {
@@ -1675,6 +1684,9 @@ public:
                 common_sampler_accept(smpl, id, true);
 
                 result.push_back(id);
+                if (dp.result_p) {
+                    dp.result_p->push_back(cur_p->data[0].p); // LocalAI: spec_adaptive
+                }
             }
 
             if (result.size() < (size_t) params.n_min) {
@@ -2394,7 +2406,7 @@ struct common_speculative_impl_draft_mtp : public common_speculative_impl {
                 const llama_token id = dparams.at(seq_id).result_q ? id_sampled : cur_p->data[0].id;
 
                 // only collect very high-confidence draft tokens
-                if (cur_p->data[0].p < params.p_min) {
+                if (cur_p->data[0].p < (dparams.at(seq_id).p_min >= 0.0f ? dparams.at(seq_id).p_min : params.p_min)) { // LocalAI: spec_auto
                     drafting[seq_id] = false;
                     n_drafting--;
 
@@ -2411,8 +2423,11 @@ struct common_speculative_impl_draft_mtp : public common_speculative_impl {
                 if (dp.result_q) {
                     dp.result_q->emplace_back(cur_p->data, cur_p->data + cur_p->size);
                 }
+                if (dp.result_p) {
+                    dp.result_p->push_back(cur_p->data[0].p); // LocalAI: spec_adaptive
+                }
 
-                if (params.n_max <= (int) result.size()) {
+                if (params.n_max <= (int) result.size() || (dp.result_p && dp.n_max > 0 && dp.n_max <= (int) result.size())) { // LocalAI: stop at the chosen length
                     drafting[seq_id] = false;
                     n_drafting--;
                     continue;
@@ -2735,6 +2750,11 @@ struct common_speculative_impl_ngram_mod : public common_speculative_impl {
             result[i] = result[n + i];
         }
         result.resize(result.size() - n);
+
+        // LocalAI: spec_adaptive caps the draft (result_p is set only then); judge acceptance on the verified part
+        if (dparams.result_p && dparams.n_max > 0 && (int) result.size() > dparams.n_max) {
+            result.resize(dparams.n_max);
+        }
 
         // store length of drafted n-gram for later acceptance analysis
         sinfo.n_draft_last = result.size();

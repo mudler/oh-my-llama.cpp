@@ -1,5 +1,6 @@
 #include "server-context.h"
 #include "serving_policy.h" // LocalAI paged serving, see backend/cpp/llama-cpp/PATCHES.md in LocalAI
+#include "draft_policy.h" // LocalAI: adaptive draft length (spec_adaptive)
 #include <atomic>
 #include <thread>
 #include "base64.hpp"
@@ -325,6 +326,7 @@ struct server_slot {
 
     // draft candidates per token in spec_draft; only draft-simple and draft-mtp fill it
     std::vector<std::vector<llama_token_data>> spec_draft_q;
+    std::vector<float> spec_draft_p; // LocalAI: drafter probabilities of spec_draft (spec_adaptive)
     llama_tokens spec_prompt;
     std::vector<int32_t> spec_i_batch;
     common_prompt_checkpoint spec_ckpt;
@@ -1728,6 +1730,22 @@ private:
         if (ctx_tgt_seq_rm_type != COMMON_CONTEXT_SEQ_RM_TYPE_NO) {
             try {
                 spec.reset(common_speculative_init(params_base.speculative, params_base.n_parallel));
+                if (params_base.spec_auto) { // LocalAI: spec_auto measures drafting against plain decoding
+                    params_base.spec_adaptive = true;
+                    spec_catch_up = ctx_dft != nullptr;
+                    for (const auto t : params_base.speculative.types) {
+                        spec_catch_up = spec_catch_up && (t == COMMON_SPECULATIVE_TYPE_DRAFT_SIMPLE || t == COMMON_SPECULATIVE_TYPE_NONE ||
+                                                          (t >= COMMON_SPECULATIVE_TYPE_NGRAM_SIMPLE && t <= COMMON_SPECULATIVE_TYPE_NGRAM_CACHE));
+                    }
+                    // a drafter that reads the target's hidden states cannot catch up: it restarts its
+                    // sequences and processes a few batches before it drafts again
+                    draft_policy::mode_params mp;
+                    mp.wake = ctx_dft != nullptr && !spec_catch_up ? 32 : 0;
+                    if (params_base.spec_auto_len > 0) {
+                        mp.multi_len = params_base.spec_auto_len; // the user's length, still only while it pays
+                    }
+                    spec_policy = draft_policy::policy(draft_policy::params(), true, mp);
+                }
             } catch (const std::exception & e) {
                 SRV_ERR("failed to initialize speculative decoding context: %s\n", e.what());
                 if (params_base.speculative.has_synth()) {
@@ -2338,7 +2356,67 @@ private:
     }
 
     int64_t n_paged_attach = 0, n_paged_attach_tokens = 0;
+    bool    spec_idle_step = false;    // LocalAI: spec_auto chose plain decoding, the drafter skips this step
+    bool    spec_catch_up  = false;    // LocalAI: spec_auto with drafters that read tokens only (draft model, n-gram): they catch up after idle steps
+
+    // LocalAI: spec_auto. While a drafter that reads tokens only (draft model, n-gram) is idle, its context
+    // does not see the tokens of the decoding slots, and a context only accepts consecutive positions. Before
+    // it processes a batch or drafts again, a draft model decodes the skipped tokens in one batch. A drafter
+    // that reads the target's hidden states (MTP, EAGLE3, DFlash) cannot catch up: its sequence restarts at
+    // the next batch it processes, and the policy has it process a few batches before it drafts again.
+    void spec_fill_gaps(const common_batch & view) {
+        if (!ctx_dft || !llama_get_memory(ctx_dft)) {
+            return; // no draft memory of its own
+        }
+        std::vector<llama_pos> first(slots.size(), -1);
+        for (const auto & t : view.tokens) {
+            if (t.seq_id >= 0 && t.seq_id < (llama_seq_id) first.size() && (first[t.seq_id] < 0 || t.pos[0] < first[t.seq_id])) {
+                first[t.seq_id] = t.pos[0];
+            }
+        }
+        for (llama_seq_id s = 0; s < (llama_seq_id) first.size(); ++s) {
+            spec_sync_seq(s, first[s]);
+        }
+    }
+
+    // LocalAI: spec_auto. Bring sequence s of the draft memory up to position `next` - 1: a draft model
+    // decodes the missing tokens, at most the last 256 (an older gap restarts the sequence there, so a
+    // catch-up costs one short batch however long the drafter was idle); any other drafter clears it.
+    void spec_sync_seq(llama_seq_id s, llama_pos next) {
+        auto * mem = ctx_dft ? llama_get_memory(ctx_dft) : nullptr;
+        if (!mem || next < 0 || s < 0 || s >= (llama_seq_id) slots.size()) {
+            return;
+        }
+        const llama_pos p_dft = llama_memory_seq_pos_max(mem, s);
+        if (p_dft < 0 || p_dft + 1 >= next) {
+            return;
+        }
+        const llama_tokens toks = spec_catch_up ? slots[s].prompt.tokens.get_text_tokens() : llama_tokens();
+        if (!spec_catch_up || (llama_pos) toks.size() < next) {
+            llama_memory_seq_rm(mem, s, -1, -1);
+            return;
+        }
+        llama_pos from = p_dft + 1;
+        if (next - from > 256) {
+            from = next - 256;
+            llama_memory_seq_rm(mem, s, -1, -1);
+        }
+        common_batch cb(ctx_tgt);
+        bool ok = true;
+        for (llama_pos p0 = from; ok && p0 < next; p0 += 256) {
+            cb.clear();
+            for (llama_pos p = p0; p < std::min<llama_pos>(p0 + 256, next); ++p) {
+                cb.add(toks[p], p, s, false);
+            }
+            ok = common_speculative_process(spec.get(), cb);
+        }
+        if (!ok) {
+            llama_memory_seq_rm(mem, s, -1, -1);
+        }
+    }
     bool    spec_paused_now = false; // LocalAI: drafting paused by spec_max_streams
+    draft_policy::policy spec_policy;  // LocalAI: spec_adaptive draft lengths
+    int32_t spec_n_decode = 0;         // LocalAI: decode tokens of this step's batch (spec_adaptive)
 
     // start a prompt from the cells of another slot that holds a longer prefix of it, busy or idle:
     // seq_cp shares the cells, nothing is copied or computed again. Returns the new n_past.
@@ -4774,6 +4852,7 @@ private:
 
         int32_t off_next = 0;
         int32_t n_batch = llama_n_batch(ctx_tgt);
+        const int64_t t_step = ggml_time_us(); // LocalAI: spec_adaptive
         for (int32_t off = 0; off < batch.size(); off = off_next) {
             const int32_t n_tokens = std::min(n_batch, batch.size() - off);
             try {
@@ -4811,6 +4890,7 @@ private:
                 break; // stop any further processing
             }
         }
+        spec_policy.observe_step(ggml_time_us() - t_step, batch.size(), batch.size() == spec_n_decode); // LocalAI: spec_adaptive
 
         try {
             update_score_suffixes();
@@ -5018,6 +5098,25 @@ private:
             }
         }
 
+        // LocalAI: spec_adaptive picks each slot's draft length, spec_max_streams still caps first
+        std::vector<int32_t> spec_k(slots.size(), -1);
+        if (spec && params_base.spec_adaptive) {
+            std::vector<draft_policy::slot_in> in;
+            for (const auto & slot : slots) {
+                if (slot.state == SLOT_STATE_GENERATING && slot.task->type != SERVER_TASK_TYPE_TTS && slot.task->type != SERVER_TASK_TYPE_REALTIME) {
+                    const int32_t cap = spec_paused_now || !slot.spec_draft.empty() ? 0 : std::min(slot.get_n_draft_max(), common_speculative_n_max(spec.get()));
+                    in.push_back({ slot.id, slot.task->id, std::max(cap, 0), slot.prompt.n_tokens() });
+                }
+            }
+            const auto k = spec_policy.plan(in);
+            if (const auto line = spec_policy.report(); !line.empty()) {
+                SRV_INF("%s", line.c_str()); // LocalAI: spec_adaptive
+            }
+            for (size_t i = 0; i < in.size(); ++i) {
+                spec_k[in[i].id] = k[i];
+            }
+        }
+
         // track if given slot can be batched with slots already in the batch
         auto & slot_batched = batch.slot_batched;
 
@@ -5049,7 +5148,10 @@ private:
                 const bool use_ckpt_tgt = ctx_tgt_seq_rm_type == COMMON_CONTEXT_SEQ_RM_TYPE_FULL;
                 const bool use_ckpt_dft = ctx_dft_seq_rm_type == COMMON_CONTEXT_SEQ_RM_TYPE_FULL;
 
-                const int n_draft_max = spec_paused_now ? 0 : slot.get_n_draft_max();
+                int n_draft_max = spec_paused_now ? 0 : slot.get_n_draft_max();
+                if (spec_k[slot.id] >= 0 && slot.spec_draft.empty()) {
+                    n_draft_max = std::min(n_draft_max, spec_k[slot.id]); // LocalAI: spec_adaptive
+                }
 
                 if (n_draft_max > 0) {
                     GGML_ASSERT(slot.can_speculate());
@@ -5064,6 +5166,10 @@ private:
                         }
                     } else {
                         GGML_ASSERT(slot.spec_i_batch.empty());
+
+                        if (params_base.spec_auto) {
+                            spec_sync_seq(slot.id, slot.prompt.tokens.pos_next()); // LocalAI: spec_auto, after idle steps
+                        }
 
                         slot.spec_ckpt.update_pos(
                                 slot.prompt.n_tokens(),
@@ -5089,6 +5195,12 @@ private:
                             /* .temp     = */ slot.task->params.sampling.temp,
                             /* .seed     = */ slot.task->params.sampling.seed,
                         };
+                        slot.spec_draft_p.clear(); // LocalAI: spec_adaptive reads the drafter probabilities
+                        common_speculative_get_draft_params(spec.get(), slot.id).result_p = params_base.spec_adaptive ? &slot.spec_draft_p : nullptr;
+                        // LocalAI: spec_auto. Automatic's MTP p_min stops drafts early; with several streams that was
+                        // slower than plain decoding (Qwen4-35B-A3B on Thor, 4 streams, drafts of 3), so it is off there
+                        common_speculative_get_draft_params(spec.get(), slot.id).p_min =
+                            params_base.spec_auto_p_min && spec_policy.many_streams() && slot.task->params.speculative.draft.p_min == params_base.speculative.draft.p_min ? 0.0f : -1.0f;
 
                         drafting.push_back(&slot);
                     }
@@ -5099,8 +5211,23 @@ private:
         // generate the actual drafts (if any)
         if (!drafting.empty()) {
             queue_tasks.yield_to_queue([&]() {
+                const int64_t t_draft = ggml_time_us(); // LocalAI: spec_adaptive
                 common_speculative_draft(spec.get());
+                spec_policy.observe_draft(ggml_time_us() - t_draft); // LocalAI: spec_adaptive
             });
+        }
+
+        // LocalAI: spec_adaptive cuts each fresh draft by the drafter's probabilities
+        if (params_base.spec_adaptive && !drafting.empty()) {
+            std::vector<draft_policy::draft_in> in;
+            for (auto * s : drafting) {
+                in.push_back({ s->id, (int32_t) s->spec_draft.size(), s->spec_draft_p.size() >= s->spec_draft.size() ? s->spec_draft_p.data() : nullptr });
+            }
+            const auto keep = spec_policy.trim(in);
+            for (size_t i = 0; i < in.size(); ++i) {
+                drafting[i]->spec_draft.resize(keep[i]);
+                drafting[i]->spec_draft_q.resize(std::min(drafting[i]->spec_draft_q.size(), (size_t) keep[i]));
+            }
         }
 
         // make checkpoints if needed
@@ -5155,6 +5282,11 @@ private:
         iterate(generating, [&](server_slot & slot) {
             slot.handle_last_sampled_token(batch);
         });
+        spec_n_decode = batch.size(); // LocalAI: spec_adaptive times only decode-only steps
+        spec_idle_step = ctx_dft && spec_policy.idle() && drafting.empty(); // LocalAI: spec_auto, no fresh draft and (cap 0) no replay
+        for (const auto * s : generating) {
+            spec_idle_step = spec_idle_step && s->spec_draft.empty();
+        }
 
         // process in chunks of params.n_batch
         int32_t n_batch  = llama_n_batch(ctx_tgt);
@@ -6191,9 +6323,14 @@ private:
         //       ref: https://github.com/ggml-org/llama.cpp/pull/22728#issuecomment-4400925384
         if (spec) {
             bool ok = true;
+            if (!spec_idle_step) { // LocalAI: spec_auto leaves the drafter idle, prompt tokens included
+            if (params_base.spec_auto) {
+                spec_fill_gaps(batch.view); // LocalAI: spec_auto
+            }
             queue_tasks.yield_to_queue([&]() {
                 ok = common_speculative_process(spec.get(), batch.view);
             });
+            }
 
             if (!ok) {
                 SRV_ERR("%s", "failed to process speculative batch\n");
@@ -6421,6 +6558,10 @@ private:
                 }
 
                 GGML_ASSERT(accepted.size() >= 1);
+
+                if (params_base.spec_adaptive && !slot.spec_is_replay && synth_probs.empty()) { // LocalAI: spec_adaptive
+                    spec_policy.observe_accept(slot.id, (int32_t) n_draft, (int32_t) accepted.size() - 1, slot.spec_draft_p.size() >= n_draft ? slot.spec_draft_p.data() : nullptr);
+                }
 
                 const uint32_t n_rollback = slot.spec_draft.size() + 1 - accepted.size();
 

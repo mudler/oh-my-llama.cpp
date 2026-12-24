@@ -79,6 +79,12 @@ struct common_speculative_draft_params {
     // the target's temp and seed, read only when the drafter samples probabilistically
     float    temp = 1.0f;
     uint32_t seed = LLAMA_DEFAULT_SEED;
+
+    // LocalAI: drafter probability of each drafted token (top candidate), filled when set
+    std::vector<float> * result_p = nullptr;
+
+    // LocalAI: spec_auto. p_min of this sequence's MTP draft, -1: the drafter's own
+    float p_min = -1.0f;
 };
 
 common_speculative_draft_params & common_speculative_get_draft_params(common_speculative * spec, llama_seq_id seq_id);

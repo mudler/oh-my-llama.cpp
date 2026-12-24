@@ -4441,6 +4441,16 @@ common_params_context common_params_parser_init(common_params & params, llama_ex
             params.speculative.draft.backend_sampling = value;
         }
     ).set_spec().set_examples({LLAMA_EXAMPLE_SPECULATIVE, LLAMA_EXAMPLE_SERVER, LLAMA_EXAMPLE_CLI}).set_env("LLAMA_ARG_SPEC_DRAFT_BACKEND_SAMPLING"));
+    add_opt(common_arg( // LocalAI: spec_adaptive
+        {"--spec-adaptive"}, {"--no-spec-adaptive"},
+        "pick each slot's draft length from the measured step cost and acceptance (LocalAI, default: disabled)",
+        [](common_params & params, bool value) { params.spec_adaptive = value; }
+    ).set_spec().set_examples({LLAMA_EXAMPLE_SERVER}).set_env("LLAMA_ARG_SPEC_ADAPTIVE"));
+    add_opt(common_arg( // LocalAI: spec_auto
+        {"--spec-auto"}, {"--no-spec-auto"},
+        "measure drafting and plain decoding as the server runs and keep the faster one for the current load (LocalAI, default: disabled)",
+        [](common_params & params, bool value) { params.spec_auto = value; }
+    ).set_spec().set_examples({LLAMA_EXAMPLE_SERVER}).set_env("LLAMA_ARG_SPEC_AUTO"));
     add_opt(common_arg(
         {"--spec-draft-sampling"}, "{greedy,probabilistic}",
         string_format("how the draft is sampled: greedy takes its argmax, probabilistic samples it and has "
