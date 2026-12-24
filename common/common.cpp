@@ -2053,6 +2053,23 @@ common_init_result_ptr common_init_from_params(common_params & params, bool mode
             common_batch_set_zero_state(batch, model, zeros);
             llama_process(lctx, LLAMA_PROCESS_TYPE_DECODE, batch.get());
         }
+        // LocalAI: the run above is too small to reach what a prompt batch uses,
+        // so the first prompt would pay for its one-time setup (patches/0085).
+        // Not with an encoder, a MoE cache or streamed weights (it would read and
+        // upload experts), nor on the CPU alone, where the batch itself is slow.
+        if (llama_model_has_decoder(model) && !llama_model_has_encoder(model) &&
+                llama_supports_gpu_offload() && params.n_gpu_layers != 0 &&
+                params.moe_cache_size == 0 && params.moe_cache_host_size == 0 &&
+                params.localai_fit.moe_cache_mib == 0 && !params.localai_fit.streaming) {
+            const uint32_t n = std::min({ 128u, llama_n_batch(lctx), llama_n_ubatch(lctx), llama_n_ctx_seq(lctx) });
+            // the memory still holds the tokens of the run above
+            llama_memory_clear(llama_get_memory(lctx), false);
+            const std::vector<llama_token> prompt(n, tmp[0]);
+            common_batch batch = common_batch_get_one(lctx, prompt);
+            std::vector<float> zeros;
+            common_batch_set_zero_state(batch, model, zeros);
+            llama_process(lctx, LLAMA_PROCESS_TYPE_DECODE, batch.get());
+        }
         llama_memory_clear(llama_get_memory(lctx), true);
         llama_synchronize(lctx);
         llama_perf_context_reset(lctx);
