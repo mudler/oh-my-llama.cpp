@@ -10,6 +10,7 @@
 #include "localai-fa-ncols2.cuh"      // 0012
 #include "localai-pdl-stage.cuh"      // 0014
 #include "localai-mmq-few-start.cuh"  // 0015
+#include "localai-mmq-group-policy.cuh" // 0106
 #include "localai-mmq-fused-iq.cuh"   // 0092
 #include "localai-fa-q4-0-rows.cuh"   // 0094
 #include "localai-rdna35-q6k.cuh"     // 0040
@@ -102,6 +103,10 @@ const char * ggml_backend_cuda_localai_patch_report(void) {
                 localai_report_switch(out, first, "localai_fa_ncols2",
                     !nv ? "not_used" : localai_fa_ncols2_enabled(cc) ? "on" : "off");
             }
+
+            // 0106: the operator checks the routed batch and the two tile configurations.
+            localai_report_switch(out, first, "localai_mmq_group",
+                !GGML_CUDA_CC_IS_NVIDIA(cc) ? "not_used" : localai_mmq_group_enabled(id) ? "on" : "off");
 
             // 0014: Hopper and newer, with PDL in the build and a Hopper or newer kernel compiled.
             {

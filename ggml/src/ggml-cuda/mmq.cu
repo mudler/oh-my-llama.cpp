@@ -100,6 +100,10 @@ static void ggml_cuda_mul_mat_q_switch_type(ggml_backend_cuda_context & ctx, con
     }
 }
 
+// LocalAI: narrow expert tails (0106), after the type dispatcher.
+#include "localai-mmq-group-policy.cuh"
+#include "localai-mmq-group.cuh"
+
 // overrides the src1 precision requested by the graph, "auto" keeps the requested one
 static ggml_prec ggml_cuda_mmq_get_prec_env() {
     const char * env_c = getenv("GGML_CUDA_MMQ_PREC");
@@ -413,6 +417,11 @@ void ggml_cuda_mul_mat_q(
         ne03, ne13, s03, s13, s3,
         ntj, J_best, fusion_device};
 
+    // LocalAI: the narrow pass consumes short tails and marks their original tiles empty.
+    if (J_best == 64 && !fallback && !use_native_fp4 && localai_mmq_group_enabled(ctx.device) &&
+        localai_mmq_group_shape(src0->type, ne00, ne01, ne02, n_expert_used, ne12)) {
+        localai_mmq_group_tails(ctx, args, tile_spec.get(), cc, smpbo, prec_src1, stream);
+    }
     ggml_cuda_mul_mat_q_switch_type(ctx, args, stream, prec_src1);
 }
 
