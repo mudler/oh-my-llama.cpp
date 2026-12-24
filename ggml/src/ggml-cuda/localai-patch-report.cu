@@ -8,6 +8,7 @@
 #include "localai-fa-ncols2.cuh"      // 0012
 #include "localai-pdl-stage.cuh"      // 0014
 #include "localai-mmq-few-start.cuh"  // 0015
+#include "localai-mmq-fused-iq.cuh"   // 0092
 #include "localai-rdna35-q6k.cuh"     // 0040
 #include "localai-rdna35-fa.cuh"      // 0041
 
@@ -134,6 +135,13 @@ const char * ggml_backend_cuda_localai_patch_report(void) {
             // The automatic choice runs it on Thor only.
             localai_report_switch(out, first, "localai_mmvq_geom",
                 info.devices[id].warp_size != 32 ? "not_used" : localai_mmvq_geom_enabled(id) ? "on" : "off");
+
+            // 0092: NVIDIA with MMA (Turing and newer), the same test as the fused write-back; on unless switched off.
+            {
+                const bool hw = GGML_CUDA_CC_IS_NVIDIA(cc) && cc >= GGML_CUDA_CC_TURING;
+                localai_report_switch(out, first, "localai_mmq_fused_iq",
+                    !hw ? "not_used" : localai_mmq_fused_iq_enabled() ? "on" : "off");
+            }
 
             // 0040 and 0041: RDNA3.5 only, the same test as their hooks in mmq.cu and fattn.cu.
             {

@@ -1,6 +1,7 @@
 #pragma once
 
 #include "common-context.cuh"
+#include "localai-mmq-fused-iq.cuh" // LocalAI: fused gate/up/GLU for the IQ2 and IQ3 types (0092)
 
 struct ggml_cuda_mm_fusion_args_host {
     const ggml_tensor * x_bias = nullptr; // F32, or BF16 for a BF16 result in MMVQ and MMVF without ids (e.g. the residual)
@@ -46,7 +47,7 @@ static constexpr __host__ bool ggml_cuda_mmq_needs_fallback(const int64_t nrows_
 // Weight types with a fused gate/up/GLU path (see ggml_cuda_mmq_get_util_funcs).
 static constexpr __host__ __device__ bool ggml_cuda_mmq_fusion_supported(const ggml_type type) {
     return type == GGML_TYPE_Q4_K || type == GGML_TYPE_Q5_K || type == GGML_TYPE_Q6_K || type == GGML_TYPE_Q8_0 || type == GGML_TYPE_IQ4_XS ||
-        type == GGML_TYPE_NVFP4;
+        type == GGML_TYPE_NVFP4 || localai_mmq_fused_iq_type(type); // LocalAI: IQ2 and IQ3 types, off by a host check in fusion.cu
 }
 
 void ggml_cuda_mul_mat_q(
