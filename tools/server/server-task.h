@@ -13,11 +13,26 @@
 #include "mtmd-helper.h"
 
 
+// SERVER_TASK_TYPE_SCORE emits one logits output per candidate token (plus
+// the forced last-token output), and the context's output budget
+// (n_outputs_max) is reserved up front — so candidate length must be
+// bounded. Raising this raises the worst-case compute-buffer reservation
+// by ~n_vocab * 4 bytes per extra output.
+constexpr int32_t SERVER_SCORE_MAX_CAND_TOKENS = 64;
+
+// Maximum sequences forked off the shared prefix in one score suffix
+// decode. The context is created with this many seq ids (and
+// recurrent-state cells) beyond the parallel slots — see
+// common_params::n_seq_score_forks; candidates in excess of the budget
+// are decoded in successive chunks.
+constexpr int32_t SERVER_SCORE_FORK_SEQS = 16;
+
 enum server_task_type {
     SERVER_TASK_TYPE_COMPLETION,
     SERVER_TASK_TYPE_EMBEDDING,
     SERVER_TASK_TYPE_RERANK,
     SERVER_TASK_TYPE_DECISION,
+    SERVER_TASK_TYPE_SCORE,
     SERVER_TASK_TYPE_INFILL,
     SERVER_TASK_TYPE_TRANSCRIBE_RT,
     SERVER_TASK_TYPE_REALTIME, // a conversation over /v1/realtime, see server-realtime.cpp
@@ -191,6 +206,18 @@ struct server_task {
     task_params   params;
     server_tokens tokens;
 
+    // used by SERVER_TASK_TYPE_SCORE: `tokens` holds the shared prefix
+    // (prompt + longest common candidate token prefix) and logprobs are
+    // returned for its tokens from n_score_prompt onward. Each candidate's
+    // tokens beyond the shared prefix ride a forked sequence.
+    int32_t n_score_prompt = 0;
+    std::vector<llama_tokens> score_suffixes;
+    // token index where the caller-declared stable prompt prefix ends
+    // (0 = no hint): the option-list system prompt that repeats across
+    // scoring calls. A context checkpoint is forced there so models that
+    // cannot rewind state re-process only the per-call tail next time.
+    int32_t n_stable_prompt = 0;
+
     // only used by CLI, this allow tokenizing CLI inputs on server side
     // we need this because mtmd_context and vocab are not accessible outside of server_context
     bool                    cli = false;
@@ -281,6 +308,7 @@ struct server_task {
             case SERVER_TASK_TYPE_COMPLETION:
             case SERVER_TASK_TYPE_INFILL:
             case SERVER_TASK_TYPE_TRANSCRIBE_RT:
+            case SERVER_TASK_TYPE_SCORE:
                 return true;
             case SERVER_TASK_TYPE_DECISION:
                 return !decision.labels.empty();
@@ -605,6 +633,25 @@ struct server_task_result_decision : server_task_result {
     int32_t n_tokens;
 
     virtual json to_json() override;
+};
+
+struct server_task_result_score : server_task_result {
+    // log P(token | prefix) for the shared-prefix tokens after
+    // n_score_prompt, in order; NaN marks positions the decode never
+    // produced an output for
+    std::vector<float> shared_logprobs;
+
+    // per candidate: logprobs of its suffix tokens, in task order (entry
+    // 0 is the token right after the shared prefix, predicted by the last
+    // shared token's logits)
+    std::vector<std::vector<float>> cand_logprobs;
+
+    virtual json to_json() override {
+        return json {
+            {"shared_logprobs", shared_logprobs},
+            {"cand_logprobs",   cand_logprobs},
+        };
+    }
 };
 
 struct server_task_result_error : server_task_result {
