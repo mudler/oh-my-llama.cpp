@@ -10,6 +10,7 @@
 #include "fusion.cuh"
 #include "unary.cuh"
 #include "vecdotq.cuh"
+#include "localai-mmvq-split-gate.cuh" // LocalAI: separate gate loop for small k (0024)
 #include "localai-pdl-stage.cuh" // LocalAI: PDL weight staging (0014)
 
 #include <algorithm>
