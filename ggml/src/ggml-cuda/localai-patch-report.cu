@@ -165,6 +165,10 @@ const char * ggml_backend_cuda_localai_patch_report(void) {
             localai_report_switch(out, first, "localai_int8_dense",
                 !GGML_CUDA_CC_IS_NVIDIA(cc) ? "not_used" : localai_int8_dense_enabled(cc) ? "on" : "off");
 
+            // 0146: the wide group of int8 dense projections; off unless the switch is set.
+            localai_report_switch(out, first, "localai_int8_dense_wide",
+                !GGML_CUDA_CC_IS_NVIDIA(cc) ? "not_used" : localai_int8_dense_wide_enabled(cc) ? "on" : "off");
+
             // 0134: the prefill framework; the exact fusions it runs on this GPU (planned/fired counts once a graph ran)
             {
                 std::string detail;

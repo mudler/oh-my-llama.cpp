@@ -167,9 +167,20 @@ static void localai_int8_dense_forget(const void * base, const size_t size) {
     }
 }
 
+// 1: a class of 0122. A bit of LOCALAI_INT8_WIDE_*: a class of 0146. 0: not for this path.
 static int localai_int8_dense_class(const char * name) {
     if (strstr(name, "attn_qkv_gate") || strstr(name, ".attn_q.") || strstr(name, "attn_output") || strstr(name, "ssm_out")) {
         return 1;
+    }
+    if (strstr(name, "attn_qkv") || strstr(name, "attn_gate") || strstr(name, ".attn_k.") || strstr(name, ".attn_v.") ||
+            strstr(name, "indexer.q_proj") || strstr(name, "indexer.k_proj")) {
+        return LOCALAI_INT8_WIDE_ATTN;
+    }
+    if (strstr(name, "ffn_gate_shexp") || strstr(name, "ffn_up_shexp") || strstr(name, "ffn_down_shexp")) {
+        return LOCALAI_INT8_WIDE_SHEXP;
+    }
+    if (strstr(name, "hc_attn_down.") || strstr(name, "hc_ffn_down.") || strstr(name, "hc_attn_up.") || strstr(name, "hc_ffn_up.")) {
+        return LOCALAI_INT8_WIDE_HC;
     }
     return 0;
 }
@@ -177,7 +188,8 @@ static int localai_int8_dense_class(const char * name) {
 // Returns true when it computed dst = src0 * src1 with the int8 path.
 static bool localai_int8_dense_mul_mat(ggml_backend_cuda_context & ctx, const ggml_tensor * src0, const ggml_tensor * src1, ggml_tensor * dst) {
     const int cc = ggml_cuda_info().devices[ctx.device].cc;
-    if (!localai_int8_dense_enabled(cc)) {
+    const bool wide = localai_int8_dense_wide_enabled(cc);
+    if (!wide && !localai_int8_dense_enabled(cc)) {
         return false;
     }
     if (src0->type != GGML_TYPE_Q6_K && src0->type != GGML_TYPE_Q8_0 && src0->type != GGML_TYPE_Q5_K) {
@@ -196,11 +208,16 @@ static bool localai_int8_dense_mul_mat(ggml_backend_cuda_context & ctx, const gg
     if (!ggml_is_contiguous(src0) || src1->nb[0] != 4 || src1->nb[1] != (size_t) K * 4 || dst->nb[0] != 4 || dst->nb[1] != (size_t) N * 4) {
         return false;
     }
-    if (src0->view_src != nullptr || !localai_int8_dense_class(src0->name)) {
+    const int cls = src0->view_src != nullptr ? 0 : localai_int8_dense_class(src0->name);
+    if (cls == 0) {
+        return false;
+    }
+    const int mask = wide ? localai_int8_dense_wide_mask() : 0;
+    if (cls == 1 ? !(wide || localai_int8_dense_enabled(cc)) : !(mask & cls)) {
         return false;
     }
     const char * blk = strstr(src0->name, "blk.");
-    if (blk != nullptr && atoi(blk + 4) < localai_int8_dense_first_layer()) {
+    if (blk != nullptr && atoi(blk + 4) < ((mask & LOCALAI_INT8_WIDE_EARLY) ? 0 : localai_int8_dense_first_layer())) {
         return false;
     }
 
