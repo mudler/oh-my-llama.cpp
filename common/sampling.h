@@ -127,6 +127,14 @@ void common_sampling_add_grammar_triggers(common_params_sampling & sampling, con
 llama_sampler * llama_sampler_init_llg(const llama_vocab * vocab,
                 const char * grammar_kind, const char * grammar_data);
 
+// LocalAI: a generated GBNF grammar on llguidance (translated to Lark), with the lazy triggers of
+// GBNF and a GBNF fallback when llguidance fails during generation. A non-lazy grammar is prefilled
+// with generation_prompt. Returns nullptr, with the reason in *error, when the grammar cannot be
+// translated or llguidance rejects it; the caller then uses GBNF.
+llama_sampler * llama_sampler_init_llg_from_gbnf(const llama_vocab * vocab, const std::string & gbnf, bool lazy,
+                const std::vector<std::string> & trigger_patterns, const std::vector<llama_token> & trigger_tokens,
+                const std::string & generation_prompt, std::string * error);
+
 struct common_sampler_deleter {
     void operator()(common_sampler * s) { common_sampler_free(s); }
 };

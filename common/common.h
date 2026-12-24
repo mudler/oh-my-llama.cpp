@@ -234,6 +234,7 @@ inline bool common_grammar_needs_prefill(const common_grammar & g) {
 
 // sampling parameters
 struct common_params_sampling {
+    bool grammar_llguidance = false; // LocalAI: run generated GBNF grammars (tool calls, response format) on llguidance
     uint32_t seed = LLAMA_DEFAULT_SEED; // the seed used to initialize llama_sampler
 
     int32_t n_prev             = 64;     // number of previous tokens to remember

@@ -92,6 +92,8 @@ add_library(${TARGET}
     json-schema.h
     json.cpp
     json.h
+    gbnf-to-lark.cpp
+    gbnf-to-lark.h
     llguidance.cpp
     log.cpp
     log.h

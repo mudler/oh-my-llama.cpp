@@ -216,6 +216,7 @@ struct common_sampler * common_sampler_init(
 
     llama_sampler * grmr = nullptr;
     llama_sampler * rbudget = nullptr;
+    bool grammar_on_llg = false; // LocalAI: a generated GBNF grammar runs on llguidance
     llama_sampler * chain = llama_sampler_chain_init(lparams);
 
     std::vector<llama_sampler *> samplers;
@@ -273,7 +274,18 @@ struct common_sampler * common_sampler_init(
             trigger_patterns_c.push_back(regex.c_str());
         }
 
-        if (!grammar_str.empty()) {
+        // LocalAI: a generated grammar (tool calls, response format) can run on llguidance, translated
+        // from GBNF; it falls back to GBNF when that fails. A user grammar stays GBNF.
+        if (!grammar_str.empty() && params.grammar_llguidance && common_grammar_needs_prefill(params.grammar)) {
+            std::string error;
+            grmr = llama_sampler_init_llg_from_gbnf(vocab, grammar_str, params.grammar_lazy, trigger_patterns,
+                    trigger_tokens, params.grammar_lazy ? std::string() : params.generation_prompt, &error);
+            grammar_on_llg = grmr != nullptr;
+            if (!grmr) {
+                LOG_WRN("%s: grammar not on llguidance, using GBNF: %s\n", __func__, error.c_str());
+            }
+        }
+        if (!grmr && !grammar_str.empty()) {
              if (params.grammar_lazy) {
                  grmr = llama_sampler_init_grammar_lazy_patterns(vocab, grammar_str.c_str(), "root",
                          trigger_patterns_c.data(), trigger_patterns_c.size(),
@@ -306,7 +318,8 @@ struct common_sampler * common_sampler_init(
     // Feed generation prompt tokens to the grammar sampler so it advances past
     // tokens the template already placed in the prompt.
     // Only applies to output-format and tool-call grammars; user-supplied grammars must not be prefilled.
-    if (grmr && !params.grammar_lazy && common_grammar_needs_prefill(params.grammar)) {
+    // LocalAI: llama_sampler_init_llg_from_gbnf() did its own prefill.
+    if (grmr && !grammar_on_llg && !params.grammar_lazy && common_grammar_needs_prefill(params.grammar)) {
         try {
             for (const auto & token : prefill_tokens) {
                 llama_sampler_accept(grmr, token);
