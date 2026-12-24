@@ -304,6 +304,20 @@ common_chat_params gemma4_dialect::init(
         data.prompt.append(data.generation_prompt);
     }
 
+    // LocalAI: with thinking off, the template closes an empty thought channel
+    // (<|channel>thought\n<channel|>) only when it opens a new model turn itself.
+    // After a tool response it adds no generation prompt, so nothing closes the
+    // channel and the model opens it: the answer then arrives as reasoning.
+    // Close it here as the template does.
+    if (inputs.add_generation_prompt && !inputs.enable_thinking) {
+        const std::string prompt = data.prompt.str();
+        if (string_ends_with(prompt, "<|turn>model\n") || string_ends_with(prompt, "<tool_response|>")) {
+            const std::string empty_thought = "<|channel>thought\n<channel|>";
+            data.generation_prompt += empty_thought;
+            data.prompt.append(empty_thought);
+        }
+    }
+
     data.message_delimiters = {
         { COMMON_CHAT_ROLE_USER,      "<|turn>user"  },
         { COMMON_CHAT_ROLE_ASSISTANT, "<|turn>model" },
