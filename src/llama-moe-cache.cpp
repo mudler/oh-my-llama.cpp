@@ -7,6 +7,7 @@
 #include "llama-mmap.h"
 #include "llama-model.h"
 #include "localai-moe-stream.h" // LocalAI: patches/0083
+#include "moe_stream_io.h"      // LocalAI: patches/0091
 
 #include "ggml.h"
 #include "ggml-cpp.h"
@@ -1361,6 +1362,14 @@ struct llama_moe_cache::impl {
     std::vector<moe_cache_reader::range> uploads;
     moe_cache_pins pins;
     std::vector<uint8_t> staging; // see read_upload
+
+    // LocalAI: patches/0091, the experts a preload batch selects, per layer
+    bool counting = false;
+    std::vector<std::vector<uint32_t>> usage; // [n_layer][n_expert]
+    std::vector<std::vector<moe_cache_lru::fill>> pre_fills; // [n_layer]
+    std::vector<bool> pre_done;
+    size_t pre_bytes   = 0;
+    size_t pre_experts = 0;
 
     // LLAMA_MOE_CACHE_TRACE: the selected experts of each slot lookup, for a simulator of the cache
     FILE * trace = nullptr;
@@ -2765,6 +2774,10 @@ struct llama_moe_cache::impl {
         if (g.dev.dev_newer) {
             return 0;
         }
+        // LocalAI: the slots of a layer planned by the preload (patches/0091) are filled bank by bank
+        if (counting && pre_done[b.il]) {
+            return 0;
+        }
 
         // large batches only read the cache, so the experts used in generation stay in it
         const int32_t pil = layers[b.il].phys_il >= 0 ? layers[b.il].phys_il : b.il;
@@ -3358,6 +3371,101 @@ struct llama_moe_cache::impl {
         }
     }
 
+    // LocalAI: patches/0091
+    void note_usage(ggml_backend_t backend, const ggml_tensor * w, const int32_t * ids, int64_t n_used, int64_t n_tokens, size_t s0, size_t s1) {
+        if (!counting) {
+            return;
+        }
+        const auto it_dev = std::find_if(devices.begin(), devices.end(), [&](const device & d) { return d.backend == backend; });
+        if (it_dev == devices.end()) {
+            return;
+        }
+        const binding * pb = find_binding_dev(w, (int32_t) (it_dev - devices.begin()));
+        if (pb == nullptr) {
+            return;
+        }
+        const int32_t il = pb->il;
+        std::vector<uint32_t> & c = usage[il];
+        if (c.empty()) {
+            c.assign(w->ne[2], 0);
+        }
+        for (int64_t t = 0; t < n_tokens; ++t) {
+            for (int64_t k = 0; k < n_used; ++k) {
+                const int32_t e = ids[t*s1 + k*s0];
+                if (e >= 0 && e < (int32_t) c.size()) {
+                    c[e]++;
+                }
+            }
+        }
+    }
+
+    // fills the device tier (empty but for the experts of the warmup run) with the experts the
+    // preload batch uses most: the same share of the slots for each layer of a group. Called from
+    // the copy callback once dst, the device copy of w for the batch, has the experts the batch
+    // uses: they are copied to the slots on the device, so the fill reads nothing more.
+    void preload_copy(ggml_backend_t backend, const ggml_tensor * w, ggml_tensor * dst) {
+        if (!counting) {
+            return;
+        }
+        const auto it_dev = std::find_if(devices.begin(), devices.end(), [&](const device & d) { return d.backend == backend; });
+        if (it_dev == devices.end()) {
+            return;
+        }
+        const binding * pb = find_binding_dev(w, (int32_t) (it_dev - devices.begin()));
+        if (pb == nullptr) {
+            return;
+        }
+        const binding & b = *pb;
+        group & g = groups[layers[b.il].ig];
+        // the banks of a borrowed group are in the compute buffer, the large batch overwrites them
+        if (is_borrowed(layers[b.il].ig) || g.n_slots == 0 || usage[b.il].empty()) {
+            return;
+        }
+        if (!pre_done[b.il]) {
+            pre_done[b.il] = true;
+            const int32_t per = localai_moe_stream::preload_slots_per_layer(g.n_slots, (int32_t) g.layers.size());
+            const std::vector<int32_t> pick = localai_moe_stream::preload_pick(usage[b.il], per);
+            auto no_cpu = [](size_t) { return (size_t) 0; };
+            size_t n_hit = 0;
+            pre_fills[b.il].clear();
+            // a graph that looked up the group on the device left the state there
+            download(g);
+            if (!pick.empty() && g.lru.plan(b.il, pick.data(), pick.size(), 1, (int32_t) pick.size(), n_zero, no_cpu, fills, cpu, n_hit)) {
+                // Preload can replace warmup slots. Refresh the device map and LRU before the next in-graph lookup.
+                g.dev.host_newer = true;
+                pre_fills[b.il] = fills;
+                pre_experts += fills.size();
+            }
+        }
+        const layer & l = layers[b.il];
+        ggml_tensor * bank = g.banks[b.ip];
+        llama_moe_cache_for_each_fill_run(pre_fills[b.il], [&](const moe_cache_lru::fill & f, size_t n) {
+            ggml_reset(ctx_views.get());
+            ggml_tensor * src_view = ggml_view_3d(ctx_views.get(), dst,  dst->ne[0],  dst->ne[1],  n, dst->nb[1],  dst->nb[2],  (size_t) f.expert*dst->nb[2]);
+            ggml_tensor * dst_view = ggml_view_3d(ctx_views.get(), bank, bank->ne[0], bank->ne[1], n, bank->nb[1], bank->nb[2], (size_t) f.slot*bank->nb[2]);
+            ggml_backend_view_init(src_view);
+            ggml_backend_view_init(dst_view);
+            ggml_backend_tensor_copy_async(backend, backend, src_view, dst_view);
+            pre_bytes += ggml_nbytes(src_view);
+            for (int k = 0; k < LLAMA_MOE_CACHE_SCALE_COUNT; ++k) {
+                if (ggml_tensor * scale_bank = g.scale_banks[b.ip][k]) {
+                    const int64_t rows = g.scale_rows[b.ip][k];
+                    const size_t scale_size = rows*sizeof(float);
+                    ggml_backend_tensor_set_async(backend, scale_bank, l.scales[b.ip][k].data() + f.expert*rows, f.slot*scale_size, n*scale_size);
+                }
+            }
+        });
+    }
+
+    void count_usage(bool on) {
+        counting = on;
+        usage.assign(on ? layers.size() : 0, {});
+        pre_fills.assign(on ? layers.size() : 0, {});
+        pre_done.assign(on ? layers.size() : 0, false);
+        pre_bytes = 0;
+        pre_experts = 0;
+    }
+
     void log_stats() const {
         auto log = [](const char * name, const stats & st) {
             const size_t n = st.hits + st.misses;
@@ -3711,6 +3819,24 @@ llama_test_moe_cache_borrow_info llama_moe_cache::borrow_info(ggml_backend_dev_t
         res.n_fill = d.n_fill;
     }
     return res;
+}
+
+// LocalAI: patches/0091
+void llama_moe_cache::count_usage(bool on) {
+    pimpl->count_usage(on);
+}
+
+void llama_moe_cache::note_usage(ggml_backend_t backend, const ggml_tensor * w, const int32_t * ids, int64_t n_used, int64_t n_tokens, size_t s0, size_t s1) {
+    pimpl->note_usage(backend, w, ids, n_used, n_tokens, s0, s1);
+}
+
+void llama_moe_cache::preload_copy(ggml_backend_t backend, const ggml_tensor * w, ggml_tensor * dst) {
+    pimpl->preload_copy(backend, w, dst);
+}
+
+size_t llama_moe_cache::preload_stats(size_t & n_experts) const {
+    n_experts = pimpl->pre_experts;
+    return pimpl->pre_bytes;
 }
 
 std::map<ggml_backend_buffer_type_t, size_t> llama_moe_cache::memory_breakdown() const {

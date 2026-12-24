@@ -3843,6 +3843,9 @@ bool llama_context::sched_copy_experts(ggml_backend_t backend, const ggml_tensor
                 st.used[id] = true;
             }
         }
+        if (lctx->moe_cache) { // LocalAI: count the experts of a preload batch (patches/0091)
+            lctx->moe_cache->note_usage(backend, src, st.ids_data.data(), ids->ne[0], ids->ne[1], ids->nb[0]/sizeof(int32_t), ids->nb[1]/sizeof(int32_t));
+        }
 
         st.ids = ids;
     }
@@ -3891,6 +3894,9 @@ bool llama_context::sched_copy_experts(ggml_backend_t backend, const ggml_tensor
     localai_moe_stream_flush(backend); // LocalAI: patches/0082
     if (lctx->moe_cache) {
         lctx->moe_cache->flush_uploads(backend);
+    }
+    if (lctx->moe_cache) { // LocalAI: fill the cache from the preload batch (patches/0091)
+        lctx->moe_cache->preload_copy(backend, src, dst);
     }
 
     return true;
@@ -5949,4 +5955,31 @@ bool llama_get_compute_shareable(const struct llama_context * ctx) {
 
 llama_context * llama_get_ctx_other(struct llama_context * ctx) {
     return ctx->get_cparams().ctx_other;
+}
+
+// LocalAI: patches/0091
+void llama_context::localai_moe_cache_count_usage(bool on) {
+    if (moe_cache) {
+        moe_cache->count_usage(on);
+    }
+}
+
+size_t llama_context::localai_moe_cache_preload_stats(size_t & n_experts) const {
+    n_experts = 0;
+    return moe_cache ? moe_cache->preload_stats(n_experts) : 0;
+}
+
+void localai_moe_cache_count_usage(llama_context * ctx, bool on) {
+    if (ctx != nullptr) {
+        ctx->localai_moe_cache_count_usage(on);
+    }
+}
+
+size_t localai_moe_cache_preload_stats(llama_context * ctx, size_t * n_experts) {
+    size_t n = 0;
+    const size_t bytes = ctx != nullptr ? ctx->localai_moe_cache_preload_stats(n) : 0;
+    if (n_experts != nullptr) {
+        *n_experts = n;
+    }
+    return bytes;
 }

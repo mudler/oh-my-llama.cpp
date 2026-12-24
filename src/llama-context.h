@@ -286,6 +286,10 @@ private:
     //
 
 public:
+    // LocalAI: MoE cache preload (patches/0091)
+    void   localai_moe_cache_count_usage(bool on);
+    size_t localai_moe_cache_preload_stats(size_t & n_experts) const;
+
     uint32_t graph_max_nodes() const;
 
     // can reuse the llm_graph_result instance of the context (for example to update a memory module)

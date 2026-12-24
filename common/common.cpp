@@ -5,6 +5,7 @@
 #include "build-info.h"
 #include "common.h"
 #include "localai-fit-auto.h" // LocalAI: fit_stream (patches/0061)
+#include "../src/localai-moe-stream.h" // LocalAI: MoE cache preload (patches/0091)
 
 #include "../src/llama-ext.h"
 
@@ -2075,6 +2076,54 @@ common_init_result_ptr common_init_from_params(common_params & params, bool mode
             std::vector<float> zeros;
             common_batch_set_zero_state(batch, model, zeros);
             llama_process(lctx, LLAMA_PROCESS_TYPE_DECODE, batch.get());
+        }
+        // LocalAI: the MoE cache starts empty, so the first prompts would read
+        // every expert they use from the model file. One prompt-size batch counts
+        // the experts each layer selects and, as it reads them anyway, copies the
+        // most used ones into the cache on the device (patches/0091).
+        // Switch: LLAMA_LOCALAI_MOE_CACHE_PRELOAD (model option localai_moe_cache_preload).
+        bool preload = params.moe_cache_size != 0 || params.localai_fit.moe_cache_mib != 0;
+        if (const char * e = getenv("LLAMA_LOCALAI_MOE_CACHE_PRELOAD")) {
+            const std::string v = e;
+            if (v == "0" || v == "off" || v == "false") {
+                preload = false;
+            }
+        }
+        if (preload && llama_model_has_decoder(model) && !llama_model_has_encoder(model)) {
+            uint32_t n = 512;
+            if (const char * e = getenv("LLAMA_LOCALAI_MOE_CACHE_PRELOAD_TOKENS")) {
+                n = (uint32_t) std::max(0, atoi(e));
+            }
+            n = std::min({ n, llama_n_batch(lctx), llama_n_ubatch(lctx), llama_n_ctx_seq(lctx) });
+            // batches of 32 tokens or less go through the cache slots, not the copy that counts
+            if (n > 32) {
+                static const char * text =
+                    "The history of the city goes back to a small fishing village on the river. Merchants came for salt, "
+                    "wool and wine, and the market grew into a port. Explain how a compiler turns source code into machine "
+                    "code: the lexer, the parser, type checking and code generation. Write a recipe for bread with flour, "
+                    "water, salt and yeast, and say how long the dough must rise. The patient had a fever and a cough; the "
+                    "doctor asked about sleep, food and travel. def merge(a, b): return sorted(a + b) # a list in order. "
+                    "Summarize the report: sales rose in the north, costs fell, and the board approved the new budget.";
+                std::vector<llama_token> toks = common_tokenize(vocab, text, false, false);
+                const int32_t n_vocab = llama_vocab_n_tokens(vocab);
+                for (int32_t i = 0; toks.size() < n; ++i) {
+                    toks.push_back((llama_token) ((int64_t) i * 7919 % n_vocab));
+                }
+                toks.resize(n);
+                const int64_t t0 = ggml_time_us();
+                llama_memory_clear(llama_get_memory(lctx), false);
+                localai_moe_cache_count_usage(lctx, true);
+                common_batch batch = common_batch_get_one(lctx, toks);
+                std::vector<float> zeros;
+                common_batch_set_zero_state(batch, model, zeros);
+                llama_process(lctx, LLAMA_PROCESS_TYPE_DECODE, batch.get());
+                llama_synchronize(lctx);
+                size_t n_experts = 0;
+                const size_t bytes = localai_moe_cache_preload_stats(lctx, &n_experts);
+                localai_moe_cache_count_usage(lctx, false);
+                LOG_WRN("%s: LocalAI: MoE cache preload: %zu experts, %.2f GiB, batch of %u tokens, %.2f s\n", __func__,
+                    n_experts, bytes / 1073741824.0, n, (ggml_time_us() - t0) / 1e6);
+            }
         }
         llama_memory_clear(llama_get_memory(lctx), true);
         llama_synchronize(lctx);

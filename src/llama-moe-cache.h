@@ -100,6 +100,15 @@ public:
     // issue the queued uploads, so that the reads of all of them are pipelined with their uploads
     void flush_uploads(ggml_backend_t backend);
 
+    // LocalAI: patches/0091, fill the empty cache with the experts a preload batch uses
+    // count_usage(true): the next large batch counts the experts each layer selects (note_usage) and, once
+    // they are on the device for the batch, copies the most used ones to the slots (preload_copy)
+    // count_usage(false) stops; preload_stats() gives the bytes and experts copied
+    void count_usage(bool on);
+    void note_usage(ggml_backend_t backend, const ggml_tensor * w, const int32_t * ids, int64_t n_used, int64_t n_tokens, size_t s0, size_t s1);
+    void preload_copy(ggml_backend_t backend, const ggml_tensor * w, ggml_tensor * dst);
+    size_t preload_stats(size_t & n_experts) const;
+
     std::map<ggml_backend_buffer_type_t, size_t> memory_breakdown() const;
 
     // fill the empty slots of every group with whole layers, front to back, until each group is full, once, after borrowing

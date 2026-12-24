@@ -55,3 +55,12 @@ void localai_moe_stream_drain(void);
 // 0 when the read-ahead is off. fit_stream takes it from the tiers of the MoE cache.
 LLAMA_API size_t localai_moe_stream_prefetch_bytes(void);
 LLAMA_API void   localai_moe_stream_set_prefetch_bytes(size_t n);
+
+// patches/0091: the MoE cache starts empty, so the first prompts read every
+// expert they use from the model file. At load, count_usage(ctx, true) makes
+// the next large batch count the experts each layer selects and copy the most
+// used ones, on the device, into the slots of the cache (the same share of the
+// slots per layer). count_usage(ctx, false) stops; preload_stats() returns
+// the bytes copied, 0 without a MoE cache.
+LLAMA_API void   localai_moe_cache_count_usage(struct llama_context * ctx, bool on);
+LLAMA_API size_t localai_moe_cache_preload_stats(struct llama_context * ctx, size_t * n_experts);
