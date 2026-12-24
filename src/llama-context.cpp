@@ -11,6 +11,7 @@
 #include "llama-model.h"
 #include "llama-moe-cache.h"
 #include "localai-moe-stream.h" // LocalAI: MoE streaming engine (patches/0082)
+#include "localai-hugepages.h" // LocalAI: 0145
 #include "llama-ext.h"
 #include "llama-sampler.h"
 #include "llama.h"
@@ -4612,6 +4613,7 @@ size_t llama_context::state_get_size() {
 }
 
 size_t llama_context::state_get_data(uint8_t * dst, size_t size) {
+    localai_hugepages::hint(dst, size); // LocalAI: 0145
     llama_io_write_host io(dst, size);
     try {
         return state_write_data(io);
@@ -4652,6 +4654,7 @@ size_t llama_context::state_seq_get_data(llama_seq_id seq_id, uint8_t * dst, siz
     if (flags & LLAMA_STATE_SEQ_FLAGS_ON_DEVICE) {
         io = std::make_unique<llama_io_write_device>(dst, size, mem_storage[seq_id]);
     } else {
+        localai_hugepages::hint(dst, size); // LocalAI: 0145
         io = std::make_unique<llama_io_write_host>(dst, size);
     }
 
