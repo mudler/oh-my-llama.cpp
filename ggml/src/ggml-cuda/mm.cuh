@@ -29,6 +29,7 @@ struct ggml_cuda_mm_fusion_args_device {
     void * shared_dst = nullptr; // of the type of dst
     uint32_t shared_stride_col_dst = 0;
     ggml_type x_bias_type = GGML_TYPE_F32;
+    int localai_pdl_stage = 0; // LocalAI: weights the kernel may read before the PDL wait (0014)
 };
 
 void ggml_cuda_op_mul_mat(ggml_backend_cuda_context & ctx, ggml_tensor * dst);

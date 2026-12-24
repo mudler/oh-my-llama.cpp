@@ -10,6 +10,7 @@
 #include "fusion.cuh"
 #include "unary.cuh"
 #include "vecdotq.cuh"
+#include "localai-pdl-stage.cuh" // LocalAI: PDL weight staging (0014)
 
 #include <algorithm>
 #include <cstdint>
@@ -809,6 +810,11 @@ static __global__ void mul_mat_vec_q(
     uint32_t channel_y;
     uint32_t sample_dst;
 
+    if (!ids && fusion.localai_pdl_stage) { // LocalAI: read the weight rows into L2 before the wait (0014)
+        localai_pdl_stage_mmvq<type, rows_per_cuda_block>(fusion.localai_pdl_stage, vx, has_fusion ? fusion.gate : nullptr, // LocalAI
+            fastdiv(blockIdx.z, sample_ratio)*stride_sample_x + fastdiv(channel_dst, channel_ratio)*stride_channel_x + row0*stride_row_x, // LocalAI
+            ncols_x / ggml_cuda_type_traits<type>::qk, stride_row_x, row0, stride_col_dst); // LocalAI
+    }
     ggml_cuda_pdl_sync();
     sample_dst = blockIdx.z;
     if (ncols_dst == 1 && ids) {
@@ -982,6 +988,8 @@ static __global__ void mul_mat_vec_q(
             }
         }
     }
+
+    localai_pdl_stage_trigger(fusion.localai_pdl_stage); // LocalAI: all inputs are read, let the next kernel launch (0014)
 
     __shared__ float tmp_shared[nwarps-1 > 0 ? nwarps-1 : 1][ncols_dst][rows_per_cuda_block][warp_size];
     [[maybe_unused]] __shared__ float tmp_shared_gate[(has_fusion && (nwarps-1 > 0)) ? nwarps-1 : 1][ncols_dst][rows_per_cuda_block][warp_size];
@@ -1722,6 +1730,10 @@ void ggml_cuda_mul_mat_vec_q(
             CUDA_CHECK(cudaMemsetAsync((char *) src0->data + size_data, 0, size_alloc - size_data, stream));
         }
     }
+
+    // LocalAI: weights the kernel may read before the PDL wait (0014)
+    fusion_local.localai_pdl_stage = (localai_pdl_stage_tensor(src0) ? LOCALAI_PDL_STAGE_X : 0) |
+        (fusion && fusion->gate && localai_pdl_stage_tensor(fusion->gate) ? LOCALAI_PDL_STAGE_GATE : 0); // LocalAI
 
     const int64_t ne10_padded = GGML_PAD(ne10, MATRIX_ROW_PADDING);
     // [TAG_CONVERT_SCRATCH] the producer of src1 may have written the q8_1 rows already
