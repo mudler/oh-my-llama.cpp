@@ -687,6 +687,13 @@ struct common_params {
     bool    kv_unified_preempt  = true;  // preempt and recompute a request when the unified KV cache is full
     int32_t n_ctx_checkpoints   = 32;    // max number of context checkpoints per slot
     int32_t kv_unified_per_slot = 0;     // max context per parallel slot; 0 = unset
+    bool    paged_serving       = false; // LocalAI: admission and pool accounting over the unified KV cache
+    bool    paged_preempt       = false; // LocalAI: preempt the youngest request when the pool is short
+    int32_t kv_output_reserve   = 256;   // LocalAI: free cells a request needs beyond its prompt to start
+    int32_t prefill_budget      = 0;     // LocalAI: decode-first prompt tokens per step, 0 = off, < 0 = adaptive
+    int32_t prefill_long        = 0;     // LocalAI: the prefill budget applies to prompts longer than this, 0 = to every prompt
+    bool    paged_attach        = false; // LocalAI: start a prompt from another slot's prefix cells (paged serving)
+    int32_t spec_max_streams    = 0;     // LocalAI: pause speculative drafting above this many decoding streams, 0 = never
     int32_t checkpoint_min_step = 8192;  // minimum spacing between context checkpoints
     int32_t cache_ram_mib       = 8192;  // -1 = no limit, 0 - disable, 1 = 1 MiB, etc.
     bool    cache_ram_explicit  = false; // set by --cache-ram, decision models disable the cache otherwise
