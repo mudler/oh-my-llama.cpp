@@ -15,6 +15,8 @@
 #include <algorithm>
 #include <cassert>
 #include <cmath>
+#include <cstdio>
+#include <cstdlib>
 #include <cstring>
 #include <fstream>
 #include <iomanip>
@@ -1145,8 +1147,20 @@ protected:
         // the hidden state the draft was trained on: the layer input (default) or the attention input
         {
             char tap[32] = {};
-            if (llama_model_meta_val_str(model_dft, "dflash.target_feature_tap", tap, sizeof(tap)) >= 0 &&
-                std::strcmp(tap, "layer_input") != 0) {
+            bool has_tap = llama_model_meta_val_str(model_dft, "dflash.target_feature_tap", tap, sizeof(tap)) >= 0;
+            if (!has_tap) { // LocalAI 0136: drafters published before the key existed
+                // A Qwen4-35B-A3B drafter without the key was trained on the attention input. The key only
+                // matters for that target; LLAMA_LOCALAI_DFLASH_TAP=mean restores the layer input.
+                char arch[32] = {};
+                const char * env = std::getenv("LLAMA_LOCALAI_DFLASH_TAP");
+                if (llama_model_meta_val_str(llama_get_model(ctx_tgt), "general.architecture", arch, sizeof(arch)) >= 0 &&
+                    std::strcmp(arch, "qwen4exp") == 0 && (env == nullptr || std::strcmp(env, "mean") != 0)) {
+                    std::snprintf(tap, sizeof(tap), "attn_input");
+                    has_tap = true;
+                    SPC_INF("%s", "DFlash: the draft GGUF has no target_feature_tap, reading the attention input of the qwen4exp target\n");
+                }
+            }
+            if (has_tap && std::strcmp(tap, "layer_input") != 0) {
                 if (std::strcmp(tap, "attn_input") != 0) {
                     throw std::runtime_error(std::string("DFlash: unknown target_feature_tap: ") + tap);
                 }
