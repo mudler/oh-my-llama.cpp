@@ -18,13 +18,18 @@
 // the norm output has no other user, the matmul would run the MMQ path unfused and x stays alive until the
 // DSV4_HC_PRE (alloc dep, see ggml_cuda_hc_norm_alloc_deps).
 //
-// Switch: LLAMA_LOCALAI_HC_NORM, read once. Unset = on for NVIDIA GB10 and Thor only, 0 = the upstream nodes,
-// 1 = on for every NVIDIA GPU.
+// Switch: LLAMA_LOCALAI_HC_NORM, read once. Unset = on for NVIDIA GB10 and Thor and AMD RDNA3.5 only, 0 = the upstream nodes,
+// 1 = on for every NVIDIA GPU and for AMD RDNA3.5.
 
 #include "common.cuh"
 #include "ggml-backend-impl.h"
 
 #include <cstdlib>
+
+// The kernels use only dp4a, shared memory and warp shuffles of 32 lanes: NVIDIA and AMD RDNA (wave32) run them.
+static inline bool localai_hc_norm_supported(const int cc) {
+    return GGML_CUDA_CC_IS_NVIDIA(cc) || GGML_CUDA_CC_IS_RDNA3_5(cc);
+}
 
 static inline bool localai_hc_norm_enabled(const int device) {
     // -1 (unset) = only where it measured faster
@@ -32,6 +37,9 @@ static inline bool localai_hc_norm_enabled(const int device) {
         const char * env = getenv("LLAMA_LOCALAI_HC_NORM");
         return env != nullptr ? (atoi(env) != 0 ? 1 : 0) : -1;
     }();
+    if (!localai_hc_norm_supported(ggml_cuda_info().devices[device].cc)) {
+        return false;
+    }
     if (mode >= 0) {
         return mode == 1;
     }
@@ -39,7 +47,8 @@ static inline bool localai_hc_norm_enabled(const int device) {
     const auto & info = ggml_cuda_info().devices[device];
     const bool thor = info.cc == 1100 && info.type == GGML_BACKEND_DEVICE_TYPE_IGPU;
     // DGX Spark: compute capability 12.1 is not that of a discrete card (the Blackwell desktop cards are 12.0)
-    return thor || info.cc == GGML_CUDA_CC_GB10;
+    // AMD RDNA3.5 (Strix Halo, gfx1151): the 0097 and 0116 fusions read prompts 3% to 16% faster, the 0117 gate stays off there
+    return thor || info.cc == GGML_CUDA_CC_GB10 || GGML_CUDA_CC_IS_RDNA3_5(info.cc);
 }
 
 // LocalAI 0116: the hc_post in front of the norm of the next mix. LLAMA_LOCALAI_HC_POST, read once: unset = the policy of
@@ -59,7 +68,12 @@ static inline bool localai_hc_gate_enabled(const int device) {
         const char * env = getenv("LLAMA_LOCALAI_HC_GATE");
         return env != nullptr ? (atoi(env) != 0 ? 1 : 0) : -1;
     }();
-    return mode != 0 && localai_hc_norm_enabled(device);
+    if (mode == 0 || !localai_hc_norm_enabled(device)) {
+        return false;
+    }
+    // unset: NVIDIA only. The gate kernel does the matmul with dp4a; on AMD RDNA3.5 the quantised matmul runs on the matrix
+    // units and is faster than that kernel, so the fusion made prompt reading 4% to 12% slower there
+    return mode == 1 || GGML_CUDA_CC_IS_NVIDIA(ggml_cuda_info().devices[device].cc);
 }
 
 // the MUL_MAT node of the gate: quantise its input into a buffer of the context and write no gate

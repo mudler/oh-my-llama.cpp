@@ -185,7 +185,7 @@ const char * ggml_backend_cuda_localai_patch_report(void) {
 
             // 0097: the norm of the hyper-connection mix without the normalised stream; the automatic choice runs it on GB10 and Thor.
             localai_report_switch(out, first, "localai_hc_norm",
-                !GGML_CUDA_CC_IS_NVIDIA(cc) ? "not_used" : localai_hc_norm_enabled(id) ? "on" : "off");
+                !localai_hc_norm_supported(cc) ? "not_used" : localai_hc_norm_enabled(id) ? "on" : "off");
 
             // 0092: NVIDIA with MMA (Turing and newer), the same test as the fused write-back; on unless switched off.
             {

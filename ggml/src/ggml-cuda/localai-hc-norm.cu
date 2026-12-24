@@ -18,6 +18,22 @@
 #include <algorithm>
 #include <cstdio>
 
+// is the stream being captured into a graph (the HIP runtime names these types differently, and the vendor header does not map them)
+static bool localai_hc_stream_capturing(cudaStream_t stream) {
+#if defined(GGML_USE_HIP)
+    hipStreamCaptureStatus capture = hipStreamCaptureStatusNone;
+    CUDA_CHECK(hipStreamIsCapturing(stream, &capture));
+    return capture != hipStreamCaptureStatusNone;
+#elif defined(GGML_USE_MUSA)
+    GGML_UNUSED(stream);
+    return true; // the fusions are not built for MUSA
+#else
+    cudaStreamCaptureStatus capture = cudaStreamCaptureStatusNone;
+    CUDA_CHECK(cudaStreamIsCapturing(stream, &capture));
+    return capture != cudaStreamCaptureStatusNone;
+#endif
+}
+
 // The kernels below repeat the arithmetic of rms_norm_f32 (norm.cu, the float4 path with a block of one row), of
 // the MUL that follows it, of quantize_mmq_q8_1 (quantize.cu, layout D4) and of dsv4_hc_pre<gated> (dsv4-hc.cu),
 // expression by expression, so that a fused node gives the same bits as the nodes it replaces. Keep them equal.
@@ -417,7 +433,7 @@ static __global__ void __launch_bounds__(256) localai_hc_gate_pre(
 // does the node at i start a norm that this patch can fuse, and where are its two users
 static bool localai_hc_norm_match(const ggml_backend_cuda_context * ctx, const ggml_cgraph * cgraph, const int i,
         const bool alloced, int & mm_idx, int & pre_idx) {
-#if defined(GGML_USE_HIP) || defined(GGML_USE_MUSA)
+#if defined(GGML_USE_MUSA)
     GGML_UNUSED(ctx); GGML_UNUSED(cgraph); GGML_UNUSED(i); GGML_UNUSED(alloced); GGML_UNUSED(mm_idx); GGML_UNUSED(pre_idx);
     return false;
 #else
@@ -540,7 +556,7 @@ static bool localai_hc_norm_match(const ggml_backend_cuda_context * ctx, const g
 
     const int cc        = ggml_cuda_info().devices[ctx->device].cc;
     const int warp_size = ggml_cuda_info().devices[ctx->device].warp_size;
-    if (!GGML_CUDA_CC_IS_NVIDIA(cc) || ggml_cuda_op_mul_mat_use_fwht(mmn) ||
+    if (!localai_hc_norm_supported(cc) || ggml_cuda_op_mul_mat_use_fwht(mmn) ||
             ggml_cuda_should_use_mmq_few(src0, src1, nullptr, mmn, cc) ||
             ggml_cuda_should_use_mmvf(src0, src1->type, mmn->type, cc, warp_size, T, false) ||
             ggml_cuda_should_use_mmf(src0->type, cc, warp_size, src0->ne, src0->nb, T, false) ||
@@ -568,7 +584,7 @@ static bool localai_hc_norm_match(const ggml_backend_cuda_context * ctx, const g
 // LocalAI 0117: after localai_hc_norm_match took the matmul `mm` and the DSV4_HC_PRE `pre`: is the gate of the pre the output of
 // a plain MUL_MAT of the MMQ path with a Q8_0 weight of 256 columns, read by nothing else? Returns its node index, or -1.
 static int localai_hc_gate_match(const ggml_backend_cuda_context * ctx, const ggml_cgraph * cgraph, const int mm, const int pre) {
-#if defined(GGML_USE_HIP) || defined(GGML_USE_MUSA)
+#if defined(GGML_USE_MUSA)
     GGML_UNUSED(ctx); GGML_UNUSED(cgraph); GGML_UNUSED(mm); GGML_UNUSED(pre);
     return -1;
 #else
@@ -631,7 +647,7 @@ static int localai_hc_gate_match(const ggml_backend_cuda_context * ctx, const gg
     // the matmul must take the MMQ path of ggml_cuda_mul_mat, as the first one did
     const int cc        = ggml_cuda_info().devices[ctx->device].cc;
     const int warp_size = ggml_cuda_info().devices[ctx->device].warp_size;
-    if (!GGML_CUDA_CC_IS_NVIDIA(cc) || ggml_cuda_op_mul_mat_use_fwht(g) ||
+    if (!localai_hc_norm_supported(cc) || ggml_cuda_op_mul_mat_use_fwht(g) ||
             ggml_cuda_should_use_mmq_few(src0, src1, nullptr, g, cc) ||
             ggml_cuda_should_use_mmvf(src0, src1->type, g->type, cc, warp_size, T, false) ||
             ggml_cuda_should_use_mmf(src0->type, cc, warp_size, src0->ne, src0->nb, T, false) ||
@@ -647,15 +663,13 @@ static int localai_hc_gate_match(const ggml_backend_cuda_context * ctx, const gg
 
 // room for the quantised gate input of T tokens, 4 blocks of 128 per token (the 256 columns, padded to 512 as the matmul does)
 static bool localai_hc_gate_reserve(ggml_backend_cuda_context * ctx, const int64_t T) {
-#if defined(GGML_USE_HIP) || defined(GGML_USE_MUSA)
+#if defined(GGML_USE_MUSA)
     GGML_UNUSED(ctx); GGML_UNUSED(T);
     return false;
 #else
     cudaStream_t stream = ctx->stream();
-    cudaStreamCaptureStatus capture = cudaStreamCaptureStatusNone;
-    CUDA_CHECK(cudaStreamIsCapturing(stream, &capture));
     // a captured graph would keep the pointer of a buffer that a later, larger prompt frees: never fuse while capturing
-    if (capture != cudaStreamCaptureStatusNone) {
+    if (localai_hc_stream_capturing(stream)) {
         return false;
     }
     const size_t bytes = (size_t) 4 * T * sizeof(block_q8_1_mmq) + (1u << 20);
@@ -724,7 +738,7 @@ void ggml_cuda_hc_norm_add_alloc_deps(ggml_backend_cuda_context * cuda_ctx, ggml
 // consumed (the RMS_NORM and the MUL), 0 for none; the hc_post has run only when the result is not 0.
 int ggml_cuda_try_fuse_hc_post_norm(ggml_backend_cuda_context * cuda_ctx, ggml_cgraph * cgraph, int post_idx,
         const ggml_tensor * gate_scale_in, const ggml_tensor * gate_scale_out) {
-#if defined(GGML_USE_HIP) || defined(GGML_USE_MUSA)
+#if defined(GGML_USE_MUSA)
     GGML_UNUSED(cuda_ctx); GGML_UNUSED(cgraph); GGML_UNUSED(post_idx); GGML_UNUSED(gate_scale_in); GGML_UNUSED(gate_scale_out);
     return 0;
 #else
@@ -766,9 +780,7 @@ int ggml_cuda_try_fuse_hc_post_norm(ggml_backend_cuda_context * cuda_ctx, ggml_c
         }
     }
     cudaStream_t stream = cuda_ctx->stream();
-    cudaStreamCaptureStatus capture = cudaStreamCaptureStatusNone;
-    CUDA_CHECK(cudaStreamIsCapturing(stream, &capture));
-    if (capture != cudaStreamCaptureStatusNone) {
+    if (localai_hc_stream_capturing(stream)) {
         return 0;
     }
 
