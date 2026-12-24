@@ -11,8 +11,22 @@
 #include <set>
 #include <numeric>
 #include <stdexcept>
+#include <cstdlib>
 
 #define MAX_REPETITION_THRESHOLD 2000
+
+// LocalAI: the limit of the repetition check below, from LLAMA_GRAMMAR_MAX_REPETITION
+// when it is set to a positive number. Grammars of large tool sets go over 2000.
+static uint64_t llama_grammar_max_repetition() {
+    const char * env = getenv("LLAMA_GRAMMAR_MAX_REPETITION");
+    if (env != nullptr) {
+        const unsigned long long v = strtoull(env, nullptr, 10);
+        if (v > 0) {
+            return v;
+        }
+    }
+    return MAX_REPETITION_THRESHOLD;
+}
 #define GRAMMAR_RECURSIVE_LIMIT 256
 //
 // helpers
@@ -563,7 +577,7 @@ const char * llama_grammar_parser::parse_sequence(
             total_rules = min_times;
         }
 
-        if (n_prev_rules * total_rules > MAX_REPETITION_THRESHOLD) {
+        if (n_prev_rules * total_rules > llama_grammar_max_repetition()) {
             throw std::runtime_error("number of rules that are going to be repeated multiplied by the new repetition exceeds sane defaults, please reduce the number of repetitions or rule complexity");
         }
 
