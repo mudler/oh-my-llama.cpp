@@ -8,6 +8,7 @@
 #include "fattn-tile.cuh"
 #include "fattn-vec.cuh"
 #include "fattn.cuh"
+#include "localai-rdna35-fa.cuh" // LocalAI: patch 0041
 
 template <int ncols1>
 __launch_bounds__(FATTN_KQ_STRIDE/2, 1)
@@ -1166,6 +1167,12 @@ static best_fattn_kernel ggml_cuda_get_best_fattn_kernel(const int device, const
         if (Q->ne[0] > 256 && gqa_opt_applies && Q->ne[1] * ncols2 > 128) {
             return BEST_FATTN_KERNEL_MMA_F16;
         }
+    }
+
+    if (GGML_CUDA_CC_IS_RDNA3_5(cc) && localai_rdna35_fa_wmma_nogqa() && gqa_ratio == 1 && mask && max_bias == 0.0f && // LocalAI: patch 0041
+            (Q->ne[0] == 64 || Q->ne[0] == 128) && Q->ne[0] == V->ne[0] && Q->ne[1] > 8 && n_kv % FATTN_KQ_STRIDE == 0 &&
+            K->type == GGML_TYPE_F16 && V->type == GGML_TYPE_F16) {
+        return BEST_FATTN_KERNEL_MMA_F16; // LocalAI: patch 0041
     }
 
     // AMD WMMA is faster than the tile kernel if the wide tiles with high arithmetic intensity can be utilized.
