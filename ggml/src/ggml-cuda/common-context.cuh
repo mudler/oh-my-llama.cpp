@@ -218,9 +218,12 @@ struct ggml_cuda_q8_keep {
     size_t              size  = 0;
 };
 
+struct localai_pf_state; // LocalAI 0134: prefill framework, localai-pf.cuh
+
 struct ggml_backend_cuda_context {
     int device;
     std::string name;
+    localai_pf_state * localai_pf = nullptr; // LocalAI 0134
     ggml_cuda_hc_norm_state hc_norm;
     // LocalAI 0125: the q8_1 image of glue_src1 was written by a producer kernel, the MMQ matmul that reads it does not quantise
     ggml_cuda_q8_keep q8_keep; // LocalAI 0125

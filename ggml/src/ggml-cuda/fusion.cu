@@ -9,6 +9,7 @@
 #include "fp8.cuh"
 #include "gated_delta_net.cuh"
 #include "inkling2.cuh"
+#include "localai-pf.cuh" // LocalAI 0134
 #include "localai-direct-pack.cuh" // 0114
 #include "mm.cuh"
 #include "mmq-few.cuh"
@@ -2070,6 +2071,9 @@ static ggml_tensor * localai_direct_down(const ggml_cgraph * graph, int i, const
 }
 
 int ggml_cuda_try_fuse(ggml_backend_cuda_context * cuda_ctx, ggml_cgraph * cgraph, int i) {
+    if (int n = localai_pf_try_fuse(cuda_ctx, cgraph, i)) { // LocalAI 0134: prefill framework families
+        return n;
+    }
     if (int n = ggml_cuda_try_fuse_inkling2(cuda_ctx, cgraph, i)) {
         return n;
     }

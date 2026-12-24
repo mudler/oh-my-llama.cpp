@@ -17,6 +17,7 @@
 #include "localai-expert-prefetch.cuh" // 0120
 #include "localai-int8-dense-policy.cuh" // 0122
 #include "localai-moe-group-range.cuh" // 0121
+#include "localai-pf.cuh"             // 0134
 #include "localai-mmq-few-start.cuh"  // 0015
 #include "localai-mmq-group-policy.cuh" // 0106
 #include "localai-mmq-fused-iq.cuh"   // 0092
@@ -163,6 +164,13 @@ const char * ggml_backend_cuda_localai_patch_report(void) {
             // 0122: int8 dense projections for prompt batches; the automatic choice runs it on Thor and GB10.
             localai_report_switch(out, first, "localai_int8_dense",
                 !GGML_CUDA_CC_IS_NVIDIA(cc) ? "not_used" : localai_int8_dense_enabled(cc) ? "on" : "off");
+
+            // 0134: the prefill framework; the exact fusions it runs on this GPU (planned/fired counts once a graph ran)
+            {
+                std::string detail;
+                const char * state = localai_pf_report_state(id, detail);
+                localai_report_switch(out, first, "localai_prefill_fusion", state, detail);
+            }
 
             // 0109: device policy. Each prefill also has to match the graph and layout.
             localai_report_switch(out, first, "localai_direct_pack",

@@ -59,6 +59,7 @@
 #include "ggml-cuda/unary.cuh"
 #include "ggml-cuda/upscale.cuh"
 #include "ggml-cuda/localai-patch-report.cuh" // LocalAI: patch report
+#include "ggml-cuda/localai-pf.cuh" // LocalAI 0134: prefill framework
 #include "ggml-cuda/wkv.cuh"
 #include "ggml-cuda/gla.cuh"
 #include "ggml-cuda/gated_delta_net.cuh"
@@ -1035,6 +1036,7 @@ ggml_backend_cuda_context::~ggml_backend_cuda_context() {
         ggml_cuda_set_device(device);
         CUDA_CHECK(cudaFree(q8_keep.buf));
     }
+    localai_pf_free(localai_pf); // LocalAI 0134
     // LocalAI 0116: buffers of the fused hc_post and norm
     if (hc_post_q8 != nullptr || hc_post_scales != nullptr || hc_gate_q8 != nullptr) {
         ggml_cuda_set_device(device);
@@ -2290,7 +2292,7 @@ static bool ggml_cuda_compute_forward(ggml_backend_cuda_context & ctx, struct gg
             ggml_cuda_op_gated_linear_attn(ctx, dst);
             break;
         case GGML_OP_GATED_DELTA_NET:
-            ggml_cuda_op_gated_delta_net(ctx, dst);
+            if (localai_pf_provide(ctx, dst) < 0) { ggml_cuda_op_gated_delta_net(ctx, dst); } // LocalAI 0134: providers
             break;
         case GGML_OP_DSV4_HC_COMB:
             ggml_cuda_op_dsv4_hc_comb(ctx, dst);
@@ -2993,6 +2995,7 @@ static enum ggml_status ggml_backend_cuda_graph_compute(ggml_backend_t backend, 
 
     // [TAG_CONVERT_SCRATCH]
     cuda_ctx->convert_scratch_clear();
+    localai_pf_end_compute(cuda_ctx); // LocalAI 0134
 
     return GGML_STATUS_SUCCESS;
 }
@@ -3034,6 +3037,7 @@ static void ggml_backend_cuda_graph_optimize(ggml_backend_t backend, ggml_cgraph
         // add alloc deps for performance positive fusions. This may increase the overall compute buffer size.
         // TODO: consolidate fusion paths in graph_optimize and graph_compute
         ggml_cuda_fusion_add_alloc_deps(cuda_ctx, cgraph, params);
+        localai_pf_optimize(cuda_ctx, cgraph, params, !enable_graph_optimization); // LocalAI 0134: image scratch
 
         // the concurrent-stream reordering can move the matmuls past the end of the scratch lifetime
         if (!enable_graph_optimization) {
@@ -4416,6 +4420,9 @@ static void * ggml_backend_cuda_reg_get_proc_address(ggml_backend_reg_t reg, con
     }
     if (strcmp(name, "ggml_backend_get_features") == 0) {
         return (void *)ggml_backend_cuda_get_features;
+    }
+    if (strcmp(name, "ggml_backend_localai_pf_report") == 0) { // LocalAI 0134: prefill framework families
+        return (void *) ggml_backend_localai_pf_report;
     }
     if (strcmp(name, "ggml_backend_localai_patch_report") == 0) { // LocalAI: what the patches do per device
         return (void *)ggml_backend_cuda_localai_patch_report;   // LocalAI

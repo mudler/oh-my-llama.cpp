@@ -2,6 +2,7 @@
 #include "common-context.cuh"
 #include "mm.cuh"
 #include "localai-hc-norm.cuh"
+#include "localai-pf.cuh" // LocalAI 0134
 #include "localai-int8-dense.cuh" // LocalAI: int8 dense projections (0122)
 #include "convert.cuh"
 #include "fp8.cuh"
@@ -438,6 +439,7 @@ static bool ggml_cuda_mul_mat_cublas(ggml_backend_cuda_context & ctx, const ggml
 // so the caller can skip the separate ggml_cuda_op_mul_mat_scale pass
 static bool ggml_cuda_mul_mat(ggml_backend_cuda_context & ctx, const ggml_tensor * src0, const ggml_tensor * src1, ggml_tensor * dst) {
     GGML_TENSOR_BINARY_OP_LOCALS
+    if (const int pf = localai_pf_provide(ctx, dst); pf >= 0) { return pf == 1; } // LocalAI 0134: providers
 
     // LocalAI 0097: src1 is the norm output of a hyper-connection mix that was never written
     if (ctx.hc_norm.pending && ggml_cuda_hc_norm_mul_mat(ctx, src0, src1, dst)) {
@@ -580,6 +582,7 @@ bool ggml_cuda_mul_mat_id_needs_sync(const ggml_tensor * dst, const int cc) {
 
 // returns true if a scaled matmul applied its weight scale in-kernel (mmvq/mmq epilogue fold)
 static bool ggml_cuda_mul_mat_id(ggml_backend_cuda_context & ctx, ggml_tensor * dst) {
+    if (const int pf = localai_pf_provide(ctx, dst); pf >= 0) { return pf == 1; } // LocalAI 0134: providers
     const ggml_tensor * src0 = dst->src[0];
     const ggml_tensor * src1 = dst->src[1];
     const ggml_tensor * ids  = dst->src[2];

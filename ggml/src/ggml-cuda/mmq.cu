@@ -5,6 +5,7 @@
 #include "localai-glue.cuh" // LocalAI 0125
 #include "localai-rdna35-q6k.cuh" // LocalAI: patch 0040
 #include "localai-moe-group-range.cuh" // LocalAI: patch 0121
+#include "localai-pf.cuh" // LocalAI 0134
 #include "quantize.cuh"
 #include "mmid.cuh"
 
@@ -417,11 +418,14 @@ bool ggml_cuda_mul_mat_q(
             src1_scale.alloc(ne13*ne12*ne11 + J_best-1); // Needs to be padded for unconditional memory access.
         }
 
+        // LocalAI 0134: the producer of src1 may have written its q8_1 MMQ image (prefill framework)
+        const void * pf_img = hc_norm || use_native_fp4 ? nullptr : localai_pf_image_lookup(ctx, src1, localai_pf_fmt_mmq_q8_1(mmq_get_q8_1_ds_layout(src0->type, cc)));
         {
             const int64_t s11 = src1->nb[1] / ts_src1;
             const int64_t s12 = src1->nb[2] / ts_src1;
             const int64_t s13 = src1->nb[3] / ts_src1;
-            if (hc_norm && hc_norm->q8_ready) {
+            if (pf_img) {
+            } else if (hc_norm && hc_norm->q8_ready) {
                 // LocalAI 0116: the hc_post kernel before the norm quantised the stream already
                 GGML_ASSERT(!use_native_fp4 && ne12 == 1 && ne13 == 1 && ne10 == ne10_padded);
             } else if (glue_q8 != nullptr) {
@@ -475,7 +479,7 @@ bool ggml_cuda_mul_mat_q(
         const int64_t s13 = ne12*s12;
 
         const mmq_args args = {
-            src0_d, src0->type, (const int *) (hc_norm && hc_norm->q8_ready ? hc_norm->q8 : glue_q8 ? glue_q8 : keep_q8 ? keep_q8 : (const void *) src1_q8_1.ptr), nullptr, nullptr, dst_d, dst->type,
+            src0_d, src0->type, (const int *) (pf_img ? pf_img : hc_norm && hc_norm->q8_ready ? hc_norm->q8 : glue_q8 ? glue_q8 : keep_q8 ? keep_q8 : (const void *) src1_q8_1.ptr), nullptr, nullptr, dst_d, dst->type,
             src0->type == GGML_TYPE_NVFP4 && use_native_fp4 ? src1_scale.ptr : nullptr,
             ne00, ne01, ne1, s01, ne11, s1,
             ne02, ne12, s02, s12, s2,
@@ -540,7 +544,9 @@ bool ggml_cuda_mul_mat_q(
     const int64_t ne12_flat = 1;
     const int64_t ne13_flat = 1;
 
-    {
+    // LocalAI 0134: the producer of src1 may have written its q8_1 MMQ image (prefill framework): gather its rows
+    if (use_native_fp4 || !localai_pf_image_gather(ctx, src1, localai_pf_fmt_mmq_q8_1(mmq_get_q8_1_ds_layout(src0->type, cc)), ids_src1.get(),
+                                                   dedup_bcast, n_expert_used, src1_q8_1.get(), ne11_flat, ne10_padded, stream)) {
         const int64_t s11 = src1->nb[1] / ts_src1;
         const int64_t s12 = src1->nb[2] / ts_src1;
         const int64_t s13 = src1->nb[3] / ts_src1;
