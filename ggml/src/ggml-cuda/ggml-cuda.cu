@@ -4277,6 +4277,13 @@ static ggml_backend_feature * ggml_backend_cuda_get_features(ggml_backend_reg_t 
 
 #if !defined(GGML_USE_HIP) && !defined(GGML_USE_MUSA)
 namespace localai_greedy {
+static bool supports_short_mtp() {
+    const auto & info = ggml_cuda_info();
+    return info.device_count == 1 && info.physical_device_count == 1 &&
+           info.devices[0].cc == 1200 && info.devices[0].nsm == 170 &&
+           info.devices[0].type == GGML_BACKEND_DEVICE_TYPE_GPU && !ggml_cuda_unified_memory_enabled();
+}
+
 struct maximum {
     unsigned key;
     int index; // -1 for no unique maximum, -2 if any logit is NaN
@@ -4365,6 +4372,9 @@ static bool pick(ggml_backend_t backend, const ggml_tensor * t, void * host, int
 
 static void * ggml_backend_cuda_reg_get_proc_address(ggml_backend_reg_t reg, const char * name) {
 #if !defined(GGML_USE_HIP) && !defined(GGML_USE_MUSA)
+    if (strcmp(name, "ggml_backend_localai_short_mtp") == 0) {
+        return (void *) localai_greedy::supports_short_mtp;
+    }
     if (strcmp(name, "ggml_backend_localai_greedy_rows") == 0) {
         return (void *) localai_greedy::pick;
     }

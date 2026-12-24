@@ -51,10 +51,13 @@ LLAMA_API bool llama_arch_supports_save(llm_arch arch);
 
 LLAMA_API bool llama_uses_kv_rows(const struct llama_context * ctx);
 
+LLAMA_API bool llama_supports_short_mtp(const llama_model * model);
+
 // LocalAI: server-only decode for callers that need only the greedy IDs.
 // If ready, this call yields IDs instead of logits. Otherwise use ordinary sampling.
 // The result is owned by the caller and applies only to this batch.
 struct llama_greedy_rows {
+    bool idle_mtp = false;
     bool ready = false;
     llama_token ids[8] = {};
 };

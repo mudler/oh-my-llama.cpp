@@ -711,6 +711,7 @@ struct common_params {
     bool    paged_attach        = false; // LocalAI: start a prompt from another slot's prefix cells (paged serving)
     int32_t spec_max_streams    = 0;     // LocalAI: pause speculative drafting above this many decoding streams, 0 = never
     bool    spec_adaptive       = false; // LocalAI: pick each slot's draft length from measured cost and acceptance
+    bool    short_mtp           = false; // LocalAI: automatic embedded head only
     bool    spec_auto           = false; // LocalAI: also choose between drafting and plain decoding with the drafter idle (implies spec_adaptive)
     bool    spec_auto_p_min     = false; // LocalAI: Automatic chose draft.p_min, so many-stream drafting may set it to 0
     int32_t spec_auto_len       = 0;     // LocalAI: draft.n_max set by the user: the many-stream draft length, 0 = the default

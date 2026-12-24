@@ -2568,8 +2568,35 @@ static bool needs_raw_logits(const llama_ubatch & ubatch, const std::map<llama_s
     return false; // all sequences use backend sampling
 }
 
+bool llama_supports_short_mtp(const llama_model * model) {
+    // Limit this choice to the measured single-GPU Qwen4 expert layout.
+    if (!model || model->arch != LLM_ARCH_QWEN4EXP || model->devices.size() != 1 ||
+            model->hparams.n_layer_all != 41 || model->layers.size() < 41 ||
+            model->n_gpu_layers() <= model->hparams.n_layer_all || model->hparams.n_expert != 256 ||
+            model->hparams.n_expert_used() != 8 || llama_model_n_layer_nextn(model) != 1 ||
+            model->vocab.n_tokens() != 248320 || llama_model_n_embd_out(model) != 8192) {
+        return false;
+    }
+    const auto dev = model->devices[0].dev;
+    const auto reg = ggml_backend_dev_backend_reg(dev);
+    using supported_fn = bool (*)();
+    const auto supported = reg ? (supported_fn) ggml_backend_reg_get_proc_address(
+            reg, "ggml_backend_localai_short_mtp") : nullptr;
+    if (!supported || !supported()) {
+        return false;
+    }
+    for (size_t i = 0; i < 40; ++i) {
+        const auto * down = model->layers[i].ffn_down_exps;
+        if (!down || !down->buffer || down->type != (i < 5 || i >= 36 ? GGML_TYPE_Q6_K : GGML_TYPE_Q5_K) ||
+                ggml_backend_buft_get_device(ggml_backend_buffer_get_type(down->buffer)) != dev) {
+            return false;
+        }
+    }
+    return true;
+}
+
 int llama_decode_greedy_rows(llama_context * ctx, const llama_batch_ext & batch, llama_greedy_rows & rows) {
-    rows = {};
+    rows.ready = false;
     return ctx->decode(batch, &rows);
 }
 
@@ -2890,7 +2917,7 @@ int llama_context::decode(const llama_batch_ext & batch_inp, llama_greedy_rows *
                 if (greedy && !has_samplers && n_outputs >= 4 && n_outputs <= 8 && n_vocab == 248320 &&
                         n_outputs_prev == 0 && n_outputs == n_outputs_all && n_outputs == n_tokens_all &&
                         ubatch.n_seqs_unq == n_tokens_all && !ubatch.embd && !ubatch.embd_state &&
-                        !embd_all && !cparams.embeddings_nextn && !cparams.cb_eval && !cparams.ctx_other &&
+                        !embd_all && (!cparams.embeddings_nextn || greedy->idle_mtp) && !cparams.cb_eval && !cparams.ctx_other &&
                         cparams.ctx_type == LLAMA_CONTEXT_TYPE_DEFAULT && !cparams.pipeline_parallel &&
                         model.devices.size() == 1 && model.devices[0].dev == ggml_backend_get_device(backend_res) &&
                         std::none_of(cparams.embeddings_layer_inp.begin(), cparams.embeddings_layer_inp.end(),

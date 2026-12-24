@@ -1778,6 +1778,13 @@ private:
                 // LocalAI: keep explicit draft lengths, thresholds and other
                 // proposal types untouched. Avoid full checkpoint replays.
                 const auto & sp = params_base.speculative;
+                params_base.short_mtp = params_base.short_mtp && spec && ctx_dft && params_base.spec_auto &&
+                    params_base.n_parallel == 8 && !params_base.paged_serving && !mctx &&
+                    params_base.spec_auto_len == 0 && params_base.spec_auto_p_min && params_base.spec_max_streams == 0 &&
+                    sp.types.size() == 1 && sp.types.front() == COMMON_SPECULATIVE_TYPE_DRAFT_MTP &&
+                    !sp.has_synth() && !sp.draft.probabilistic && sp.draft.n_min == 0 &&
+                    llama_get_model(ctx_dft) == llama_get_model(ctx_tgt) && llama_get_ctx_other(ctx_dft) != ctx_tgt &&
+                    llama_supports_short_mtp(llama_get_model(ctx_tgt));
                 spec_lookup_enabled = mtp_lookup::enabled(std::getenv("LLAMA_LOCALAI_MTP_LOOKUP")) &&
                     spec && ctx_dft && params_base.spec_auto && sp.draft.n_max > 0 &&
                     params_base.n_parallel == 1 && params_base.spec_auto_len == 0 && params_base.spec_auto_p_min &&
@@ -2426,6 +2433,8 @@ private:
     }
 
     int64_t n_paged_attach = 0, n_paged_attach_tokens = 0;
+    draft_policy::short_mtp_group short_group;
+    bool short_pause = false;
     bool    spec_idle_step = false;    // LocalAI: spec_auto chose plain decoding, the drafter skips this step
     bool    spec_catch_up  = false;    // LocalAI: spec_auto with drafters that read tokens only (draft model, n-gram): they catch up after idle steps
 
@@ -5266,6 +5275,8 @@ private:
         }
 
         // LocalAI: spec_adaptive picks each slot's draft length, spec_max_streams still caps first
+        const bool was_paused = short_pause;
+        short_pause = false;
         std::vector<int32_t> spec_k(slots.size(), -1);
         if (spec && params_base.spec_adaptive) {
             std::vector<draft_policy::slot_in> in;
@@ -5273,6 +5284,25 @@ private:
                 if (slot.state == SLOT_STATE_GENERATING && slot.task->type != SERVER_TASK_TYPE_TTS && slot.task->type != SERVER_TASK_TYPE_REALTIME) {
                     const int32_t cap = spec_paused_now || !slot.spec_draft.empty() ? 0 : std::min(slot.get_n_draft_max(), common_speculative_n_max(spec.get()));
                     in.push_back({ slot.id, slot.task->id, std::max(cap, 0), slot.prompt.n_tokens() });
+                }
+            }
+            if (params_base.short_mtp) {
+                short_pause = short_group.pause(in, [&](int id) {
+                    const auto & s = slots[id];
+                    const bool eligible = !s.spec_is_replay && s.spec_draft.empty() && s.spec_i_batch.empty() &&
+                        s.spec_draft_q.empty() && s.task->type == SERVER_TASK_TYPE_COMPLETION &&
+                        s.task->n_tokens() <= 1024 && !s.task->is_child() && !s.task->is_parent() &&
+                        s.task->params.n_cmpl == 1 && !s.need_embd() && !s.task->params.sampling.n_probs &&
+                        !s.task->params.sampling.backend_sampling && common_sampler_can_take_id(s.smpl.get());
+                    return draft_policy::short_mtp_group::request{s.n_predict_max, s.n_remaining(), eligible};
+                });
+                if (short_pause) {
+                    if (!was_paused) {
+                        SRV_INF("%s", "spec_mode: pausing automatic MTP for eight short requests\n");
+                    }
+                    for (auto & a : in) {
+                        a.cap = 0; // keep the normal idle and wake transitions
+                    }
                 }
             }
             const auto k = spec_policy.plan(in);
@@ -6459,14 +6489,19 @@ private:
         const int rows = batch.view.size();
         // An auto-injected, paused n-gram drafter keeps no context. In direct mode
         // the decode step below skips common_speculative_process entirely.
-        const bool paused = spec && ngram_auto_injected && spec_paused_now && spec_ngram_only &&
-                            ngram_gate::current_mode().direct && !ctx_dft;
+        const bool idle_mtp = short_pause && spec_idle_step && spec && ctx_dft &&
+                              batch.size() == spec_n_decode && batch.view.size() == batch.size();
+        const bool paused = idle_mtp || (spec && ngram_auto_injected && spec_paused_now && spec_ngram_only &&
+                            ngram_gate::current_mode().direct && !ctx_dft);
+        greedy.idle_mtp = idle_mtp;
         bool ids_only = (!spec || paused) && rows >= 4 && rows <= 8 && !batch.has_embd();
         if (ids_only) {
             unsigned mask = 0;
             for (const auto & slot : slots) {
                 if (!slot.spec_draft.empty() || !slot.spec_i_batch.empty() ||
-                        !slot.spec_draft_q.empty() || !slot.spec_draft_p.empty()) {
+                        !slot.spec_draft_q.empty() ||
+                        // Probabilities survive acceptance until the next draft. No idle step reads them.
+                        (idle_mtp ? slot.spec_is_replay : !slot.spec_draft_p.empty())) {
                     ids_only = false;
                     break;
                 }
