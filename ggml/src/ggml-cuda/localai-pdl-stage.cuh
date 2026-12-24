@@ -92,7 +92,7 @@ static __device__ __forceinline__ void localai_pdl_stage_mmvq(
 // the next kernel could write; the next kernel still waits for the completion of this one before it reads dst.
 static __device__ __forceinline__ void localai_pdl_stage_trigger(const int stage) {
 #if defined(GGML_CUDA_USE_PDL) && defined(__CUDA_ARCH__) && __CUDA_ARCH__ >= GGML_CUDA_CC_HOPPER
-    if (stage) {
+    if (stage & (LOCALAI_PDL_STAGE_X | LOCALAI_PDL_STAGE_GATE)) {
         ggml_cuda_pdl_lc();
     }
 #else

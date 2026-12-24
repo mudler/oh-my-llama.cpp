@@ -13,6 +13,7 @@
 #include "localai-mmvq-small-k-limit.cuh" // LocalAI: inclusive small-k limit (0025)
 #include "localai-mmvq-split-gate.cuh" // LocalAI: separate gate loop for small k (0024)
 #include "localai-pdl-stage.cuh" // LocalAI: PDL weight staging (0014)
+#include "localai-expert-prefetch.cuh" // LocalAI: L2 prefetch of the expert rows (0120)
 
 #include <algorithm>
 #include <cstdint>
@@ -930,6 +931,11 @@ static __global__ void mul_mat_vec_q(
     const block_q8_1 * y = ((const block_q8_1 *) vy) + sample_y*stride_sample_y + channel_y*stride_channel_y;
     const int kbx_offset = sample_x*stride_sample_x + channel_x*stride_channel_x + row0*stride_row_x;
 
+    if (ids && (fusion.localai_pdl_stage & LOCALAI_EXPERT_PF_ROWS)) { // LocalAI: L2 prefetch of the expert rows (0120)
+        localai_expert_pf_mmvq<type>(fusion.localai_pdl_stage & LOCALAI_EXPERT_PF_ROWS, vx, use_gate ? vgate : nullptr, kbx_offset, blocks_per_row_x, stride_row_x, // LocalAI
+            rows_per_cuda_block == 1 ? 1 : min(rows_per_cuda_block, int(nrows_dst) - row0), tid, nwarps*warp_size); // LocalAI
+    }
+
     for (int kbx = tid / (qi/vdr); kbx < blocks_per_row_x; kbx += blocks_per_iter) {
         const int kby = kbx * (qk/QK8_1); // y block index that aligns with kbx
 
@@ -1180,6 +1186,11 @@ static __global__ void mul_mat_vec_q_moe(
 
     const block_q8_1 * y = ((const block_q8_1 *) vy) + channel_y*stride_channel_y + token_idx*stride_col_y;
     const int kbx_offset  = channel_x*stride_channel_x + row0*stride_row_x;
+
+    if (fusion.localai_pdl_stage & LOCALAI_EXPERT_PF_ROWS) { // LocalAI: L2 prefetch of the expert rows (0120)
+        localai_expert_pf_mmvq<type>(fusion.localai_pdl_stage & LOCALAI_EXPERT_PF_ROWS, vx, use_gate ? vgate : nullptr, kbx_offset, blocks_per_row_x, stride_row_x, // LocalAI
+            c_rows_per_block == 1 ? 1 : min(c_rows_per_block, int(nrows_x) - row0), threadIdx.x, warp_size); // LocalAI
+    }
 
     // partial sum for each thread
     float tmp[c_rows_per_block] = {0.0f};
@@ -1751,7 +1762,8 @@ void ggml_cuda_mul_mat_vec_q(
 
     // LocalAI: weights the kernel may read before the PDL wait (0014)
     fusion_local.localai_pdl_stage = (localai_pdl_stage_tensor(src0) ? LOCALAI_PDL_STAGE_X : 0) |
-        (fusion && fusion->gate && localai_pdl_stage_tensor(fusion->gate) ? LOCALAI_PDL_STAGE_GATE : 0); // LocalAI
+        (fusion && fusion->gate && localai_pdl_stage_tensor(fusion->gate) ? LOCALAI_PDL_STAGE_GATE : 0) |
+        localai_expert_pf_bits(ids != nullptr, ggml_cuda_get_device()); // LocalAI: with the L2 prefetch of the expert rows (0120)
 
     const int64_t ne10_padded = GGML_PAD(ne10, MATRIX_ROW_PADDING);
     // [TAG_CONVERT_SCRATCH] the producer of src1 may have written the q8_1 rows already

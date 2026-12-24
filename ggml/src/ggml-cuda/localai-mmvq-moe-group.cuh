@@ -109,6 +109,11 @@ static __global__ void localai_mul_mat_vec_q_moe_group(
     const void * vgate = has_fusion ? fusion.gate : nullptr;
     const bool use_gate = has_fusion && vgate != nullptr;
 
+    if (fusion.localai_pdl_stage & LOCALAI_EXPERT_PF_ROWS) { // LocalAI: L2 prefetch of the expert rows (0120)
+        localai_expert_pf_mmvq<type>(fusion.localai_pdl_stage & LOCALAI_EXPERT_PF_ROWS, vx, use_gate ? vgate : nullptr, kbx_offset, blocks_per_row_x, stride_row_x, // LocalAI
+            rows_per_block == 1 ? 1 : min(rows_per_block, int(nrows_x) - row0), tid, nwarps*warp_size); // LocalAI
+    }
+
     float tmp[max_cols][rows_per_block]      = {{0.0f}};
     float tmp_gate[max_cols][rows_per_block] = {{0.0f}};
 
