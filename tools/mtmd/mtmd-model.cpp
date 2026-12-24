@@ -2693,9 +2693,18 @@ struct mtmd_model_loader {
                     model.downsample_conv_w = get_tensor(mtmd_format(TN_A_DOWNSAMPLE_CONV, "weight"));
                     model.downsample_conv_b = get_tensor(mtmd_format(TN_A_DOWNSAMPLE_CONV, "bias"));
                     model.mm_1_w = get_tensor(mtmd_format(TN_MM_AUDIO_MLP, 1, "weight"));
-                    model.mm_1_b = get_tensor(mtmd_format(TN_MM_AUDIO_MLP, 1, "bias"));
                     model.mm_2_w = get_tensor(mtmd_format(TN_MM_AUDIO_MLP, 2, "weight"));
-                    model.mm_2_b = get_tensor(mtmd_format(TN_MM_AUDIO_MLP, 2, "bias"));
+                    model.mm_norm_pre_w = get_tensor(mtmd_format(TN_MM_NORM_PRE, "weight"), false);
+                    if (model.mm_norm_pre_w) {
+                        // DuplexJev uses a stacked, bias-free projector.
+                        model.mm_norm_mid_w = get_tensor(mtmd_format(TN_MM_NORM_MID, "weight"));
+                        if (model.hparams.proj_stack_factor <= 0) {
+                            throw std::runtime_error("DuplexJev requires a positive audio stack factor");
+                        }
+                    } else {
+                        model.mm_1_b = get_tensor(mtmd_format(TN_MM_AUDIO_MLP, 1, "bias"));
+                        model.mm_2_b = get_tensor(mtmd_format(TN_MM_AUDIO_MLP, 2, "bias"));
+                    }
                 } break;
             case PROJECTOR_TYPE_QWEN3A:
             case PROJECTOR_TYPE_FISH_RT_A:
@@ -5310,6 +5319,9 @@ int mtmd_model::n_output_tokens(const mtmd_image_f32 * img, bool is_video) const
         case PROJECTOR_TYPE_FISH_RT_A:
             {
                 n_patches = (int) mtmd_graph_qwen3a::qwen3a_tokens_for_frames(img->nx());
+                if (mm_norm_pre_w && hparams.proj_stack_factor > 1) {
+                    n_patches = (n_patches + hparams.proj_stack_factor - 1) / hparams.proj_stack_factor;
+                }
             } break;
         case PROJECTOR_TYPE_GLMA:
             {

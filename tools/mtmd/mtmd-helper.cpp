@@ -18,6 +18,7 @@
 
 #include <algorithm>
 #include <cmath>
+#include <cstring>
 #include <numeric>
 #include <cinttypes>
 #include <vector>
@@ -1200,6 +1201,17 @@ mtmd_helper_cap mtmd_helper_get_capabilities(const llama_model * model, const mt
     cap.audio_gen = gen_audio_type != MTMD_GEN_AUDIO_TYPE_NONE;
     cap.audio_gen_spk_ref = gen_audio_type == MTMD_GEN_AUDIO_TYPE_QWEN3TTS
                          || gen_audio_type == MTMD_GEN_AUDIO_TYPE_POCKETTTS;
+    // The exported talker is named "Talker". Identify it by its codec vocabulary.
+    if (gen_audio_type == MTMD_GEN_AUDIO_TYPE_QWEN3TTS) {
+        const auto * vocab = llama_model_get_vocab(model);
+        bool chelsie = false, brand = false;
+        for (llama_token i = 0; i < llama_vocab_n_tokens(vocab); ++i) {
+            const char * piece = llama_vocab_get_text(vocab, i);
+            chelsie |= strcmp(piece, "<|spk_chelsie|>") == 0;
+            brand   |= strcmp(piece, "<|spk_brand_en|>") == 0;
+        }
+        cap.sophon_tts = chelsie && brand;
+    }
     cap.audio_duplex = cap.audio_stream && gen_audio_type == MTMD_GEN_AUDIO_TYPE_MOSHI;
 
     // a tts model without a chat template only outputs audio, it cannot be used for chat

@@ -158,6 +158,8 @@ MTMD_API bool mtmd_decode_use_mrope(const mtmd_context * ctx);
 // whether the current model supports vision input
 MTMD_API bool mtmd_support_vision(const mtmd_context * ctx);
 
+MTMD_API bool mtmd_is_duplexjev(const mtmd_context * ctx);
+
 // whether the current model supports audio input
 MTMD_API bool mtmd_support_audio(const mtmd_context * ctx);
 
@@ -561,6 +563,7 @@ struct mtmd_gen_inp {
     size_t    n_codes;
     const float * feats;
     size_t        n_feats;
+    bool sophon_window; // decode a short Qwen3-TTS batch without advancing past its last frame
     float speed; // kokoro: speaking speed, > 0 (default: 1.0)
 
     // voxcpm2 GEN_CODE: embd is the hidden state of a backbone row and feats its input row (n_text_embd elements, null for a text row)

@@ -204,6 +204,7 @@ public:
         seq_id = 0;
         pos = 0;
         codes_buf.clear();
+        sophon_stream = false;
         next_window_frames = window_frames;
         gen_state.reset();
         audio_pcm.clear();
@@ -265,6 +266,19 @@ public:
             for (int i = 0; i < n_e; i++) va[(size_t) i] += vb[(size_t) i];
             return va;
         };
+
+        if (inp->sophon_voice && !inp->speaker_ref) {
+            const auto speaker = mtmd_sophon_speaker(inp->sophon_voice, lang, [&](const std::string & piece) {
+                return find_special_token(vocab, piece);
+            });
+            if (speaker == LLAMA_TOKEN_NULL || (size_t) (speaker + 1) * n_e > tok_embd.size()) {
+                LOG_ERR("mtmd_helper_gen_audio: unknown Sophon speaker\n");
+                return 1;
+            }
+            speaker_embd = row(speaker);
+            sophon_stream = inp->stream;
+            next_window_frames = mtmd_qwen3tts_window(sophon_stream, true, window_frames);
+        }
 
         // upstream chat wrap, then slices: [0:3] role, [3:-5] utterance body
         const std::string full = "<|im_start|>assistant\n" + std::string(inp->prompt, inp->prompt_len) +
@@ -538,6 +552,7 @@ private:
         }
         mtmd_gen_inp inp = mtmd_gen_inp_default(mctx);
         inp.type       = MTMD_GEN_PROCESS_TYPE_GEN_WAV;
+        inp.sophon_window = sophon_stream;
         inp.codes      = codes_buf.data();
         inp.n_codes    = codes_buf.size();
         mtmd_gen_out out{};
@@ -547,7 +562,7 @@ private:
         }
         audio_pcm.insert(audio_pcm.end(), out.audio, out.audio + out.n_samples);
         codes_buf.clear();
-        next_window_frames = window_frames;
+        next_window_frames = mtmd_qwen3tts_window(sophon_stream, false, window_frames);
         return true;
     }
 
@@ -580,6 +595,7 @@ private:
     int32_t  top_k = 50;
     float    top_p = 1.0f;
     std::vector<int32_t> codes_buf;
+    bool sophon_stream = false;
     size_t next_window_frames = window_frames; // the first window leaves room for the reference codes
     std::vector<float>   audio_pcm;
     std::vector<float> overlay;

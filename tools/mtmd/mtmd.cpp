@@ -1496,8 +1496,10 @@ struct mtmd_context {
                 } break;
             case PROJECTOR_TYPE_QWEN3A:
                 {
-                    aud_beg = "<|audio_start|>";
-                    aud_end = "<|audio_end|>";
+                    if (!models.a->mm_norm_pre_w) { // DuplexJev variant: plain <|audio|> placeholder, no start/end markers
+                        aud_beg = "<|audio_start|>";
+                        aud_end = "<|audio_end|>";
+                    }
                     audio_preproc = std::make_unique<mtmd_audio_preprocessor_qwen3a>(models.a.get());
                 } break;
             case PROJECTOR_TYPE_FISH_RT_A:
@@ -4853,9 +4855,18 @@ static int32_t mtmd_gen_audio_process_impl(mtmd_context * ctx, mtmd_gen_state * 
 
     // gen_wav has no hidden-state input, the batch entry is an unused placeholder
     // TODO @ngxson : some models in the future may require hidden-state input, need to update this code later
+    // qwen3tts: its width carries the frame count, the code2wav graph is built for exactly that many frames
+    int nx_dyn = 1;
+    if (inp->sophon_window && sctx->model.proj_type == PROJECTOR_TYPE_QWEN3TTS_GEN && has_codes && state->ref.tokens.empty()) {
+        const size_t n_codes_dyn = (size_t) sctx->model.gen_code_head_w->ne[2] + 1;
+        if (in_codes.size() % n_codes_dyn || in_codes.size() / n_codes_dyn > (size_t) sctx->model.hparams.wav_tfm_swa) {
+            return 1;
+        }
+        nx_dyn = (int) (in_codes.size() / n_codes_dyn);
+    }
     mtmd_image_f32 dummy;
-    dummy.set_size({1, 1}, false, true);
-    dummy.cpy_buf(std::vector<float>(1, 0.0f));
+    dummy.set_size({nx_dyn, 1}, false, true);
+    dummy.cpy_buf(std::vector<float>((size_t) nx_dyn, 0.0f));
 
     mtmd_image_f32_batch batch;
     batch.is_audio = true;
@@ -5075,6 +5086,11 @@ bool mtmd_decode_use_mrope(const mtmd_context * ctx) {
 
 bool mtmd_support_vision(const mtmd_context * ctx) {
     return ctx->ctx_v != nullptr;
+}
+
+bool mtmd_is_duplexjev(const mtmd_context * ctx) {
+    return ctx && ctx->ctx_a && ctx->ctx_a->model.proj_type == PROJECTOR_TYPE_QWEN3A &&
+           ctx->ctx_a->model.mm_norm_pre_w;
 }
 
 bool mtmd_support_audio(const mtmd_context * ctx) {

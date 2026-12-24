@@ -6057,6 +6057,20 @@ private:
                         }
                     }
 
+                    const bool sophon = do_checkpoint && slot.task->type == SERVER_TASK_TYPE_COMPLETION &&
+                                        mtmd_is_duplexjev(mctx);
+                    auto checkpoint_media = [&]() {
+                        if (!slot.prompt.checkpoints.empty() &&
+                            slot.prompt.checkpoints.back()->n_tokens == slot.prompt.n_tokens()) {
+                            return;
+                        }
+                        const auto mem = llama_get_memory(ctx_tgt);
+                        const auto lo = llama_memory_seq_pos_min(mem, slot.id);
+                        if (lo >= 0) {
+                            create_checkpoint(slot, 0, lo, llama_memory_seq_pos_max(mem, slot.id));
+                        }
+                    };
+
                     bool has_mtmd = false;
 
                     // check if we should process the mtmd chunk
@@ -6068,6 +6082,10 @@ private:
                             cur_token_idx == slot.n_tokens_split
                         ) {
                             break;
+                        }
+
+                        if (sophon && !has_mtmd && slot.prompt.n_tokens() > 0) {
+                            checkpoint_media();
                         }
 
                         // process the mtmd chunk
@@ -6101,6 +6119,25 @@ private:
                         }
 
                         has_mtmd = true;
+                        if (sophon) {
+                            llama_synchronize(ctx_tgt);
+                            checkpoint_media();
+                        }
+                    }
+
+                    // The thinker extends the text before the closing tag each turn.
+                    // Keep the prefix that the next request can still reuse.
+                    int32_t think_tail = -1;
+                    if (sophon) {
+                        const auto end = common_tokenize(ctx_tgt, "</think>", false, true);
+                        if (end.size() == 1) {
+                            for (int32_t i = slot.task->n_tokens() - 1; i >= (int32_t) slot.prompt.n_tokens() + 2; --i) {
+                                if (input_tokens[i] == end[0]) {
+                                    think_tail = i - 2;
+                                    break;
+                                }
+                            }
+                        }
                     }
 
                     const auto & spans = slot.task->params.message_spans;
@@ -6162,6 +6199,10 @@ private:
                             /* is_prompt = */ true);
                         slot.set_batch_decision(batch, slot.prompt.n_tokens());
                         slot.prompt.tokens.push_back(cur_tok);
+
+                        if (think_tail > 0 && (int32_t) slot.prompt.n_tokens() == think_tail) {
+                            break;
+                        }
 
                         // score tasks: break at the shared-prompt boundary so the checkpoint
                         // below lands exactly there — the other candidates of the same
@@ -6241,6 +6282,7 @@ private:
                                                                               n_ckpt, n_ubatch, n_batch);
                     }
 
+                    const bool is_think_tail = think_tail > 0 && (int32_t) n_tokens_start == think_tail;
                     const bool is_user_start = spans.is_user_start(n_tokens_start);
                     const bool is_last_user_message = n_tokens_start == last_user_pos;
 
@@ -6274,7 +6316,7 @@ private:
                     } else {
                         // skip ordinary mid-prompt checkpoints, unless the batch starts a user
                         // message, the score boundary, or we are near the end of the prompt
-                        if (!is_user_start && !is_score_boundary && !near_prompt_end) {
+                        if (!is_user_start && !is_score_boundary && !near_prompt_end && !is_think_tail) {
                             do_checkpoint = false;
                         }
                     }
@@ -6294,7 +6336,7 @@ private:
                     // no need to create checkpoints that are too close together, unless it's the last user message or the score boundary
                     do_checkpoint = do_checkpoint && (
                             slot.prompt.checkpoints.empty() ||
-                            is_last_user_message || near_prompt_end || is_score_boundary ||
+                            is_last_user_message || near_prompt_end || is_score_boundary || is_think_tail ||
                             n_tokens_start > slot.prompt.checkpoints.back()->n_tokens + params_base.checkpoint_min_step);
                     SLT_DBG(slot, "main/do_checkpoint = %s, pos_min = %d, pos_max = %d\n", do_checkpoint ? "yes" : "no", pos_min, pos_max);
 

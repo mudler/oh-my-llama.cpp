@@ -27,3 +27,18 @@ bool mtmd_helper_fish_dac_decode(mtmd_gen_audio_type type, size_t n_frames, size
     }
     return true;
 }
+
+// Sophon-TTS-Flash encodes its voices as codec rows, including a bare
+// English name for chelsie. A fully qualified name selects that exact row.
+template <typename Lookup>
+llama_token mtmd_sophon_speaker(const std::string & voice, const std::string & lang, Lookup lookup) {
+    const std::string prefix = "<|spk_" + (voice.empty() ? std::string("chelsie") : voice);
+    const auto localized = lookup(prefix + (lang == "chinese" ? "_zh|>" : "_en|>"));
+    return localized == LLAMA_TOKEN_NULL ? lookup(prefix + "|>") : localized;
+}
+
+// The decoder carries state between batches. Match the reference server
+// cadence (12.5 frames/s) while leaving reference audio on full windows.
+inline size_t mtmd_qwen3tts_window(bool sophon_stream, bool first, size_t full_window) {
+    return sophon_stream ? std::min<size_t>(first ? 8 : 10, full_window) : full_window;
+}
