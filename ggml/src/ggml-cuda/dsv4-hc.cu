@@ -2,6 +2,7 @@
 #include "common-launch.cuh"
 #include "convert.cuh"
 #include "dsv4-hc.cuh"
+#include "localai-hc-norm.cuh"
 
 
 static constexpr int DSV4_HC = 4;
@@ -346,6 +347,10 @@ static void dsv4_hc_pre_cuda(ggml_backend_cuda_context & ctx, ggml_tensor * dst,
 }
 
 void ggml_cuda_op_dsv4_hc_pre(ggml_backend_cuda_context & ctx, ggml_tensor * dst, const ggml_tensor * weights_scale) {
+    // LocalAI 0097: the norm output was never written, recompute it from its input
+    if (weights_scale == nullptr && ctx.hc_norm.pending && ggml_cuda_hc_norm_hc_pre(ctx, dst)) {
+        return;
+    }
     // the fused weights chain is F32 only
     GGML_ASSERT(weights_scale == nullptr || dst->type == GGML_TYPE_F32);
     switch (dst->type) {

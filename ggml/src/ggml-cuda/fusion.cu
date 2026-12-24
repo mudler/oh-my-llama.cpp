@@ -4,6 +4,7 @@
 #include "graph.cuh"
 #include "binbcast.cuh"
 #include "dsv4-hc.cuh"
+#include "localai-hc-norm.cuh"
 #include "fp8.cuh"
 #include "gated_delta_net.cuh"
 #include "inkling2.cuh"
@@ -1991,7 +1992,7 @@ static int ggml_cuda_try_fuse_hc_weights(ggml_backend_cuda_context * cuda_ctx, g
     if (j < cgraph->n_nodes && cgraph->nodes[j]->op == GGML_OP_DSV4_HC_PRE && ggml_node_has_n_uses(cgraph, idxs[3], 1)) {
         ggml_tensor * pre   = cgraph->nodes[j];
         const bool    gated = ggml_get_op_params_i32(pre, 1) != 0;
-        if (pre->src[1] == dst && pre->type == GGML_TYPE_F32 && !gated && (pre->flags & GGML_TENSOR_FLAG_COMPUTE) &&
+        if (pre->src[1] == dst && pre->type == GGML_TYPE_F32 && !gated && !cuda_ctx->hc_norm.pending && (pre->flags & GGML_TENSOR_FLAG_COMPUTE) &&
             !ggml_cuda_tensors_overlap(x, pre) && !ggml_cuda_tensors_overlap(scale_in, pre) && !ggml_cuda_tensors_overlap(base, pre)) {
             ggml_cuda_op_dsv4_hc_pre(*cuda_ctx, pre, dst);
             return j - i;
@@ -2029,6 +2030,9 @@ int ggml_cuda_try_fuse(ggml_backend_cuda_context * cuda_ctx, ggml_cgraph * cgrap
     }
 
     if (node->op == GGML_OP_RMS_NORM) {
+        if (int n = ggml_cuda_try_fuse_hc_norm(cuda_ctx, cgraph, i)) {
+            return n;
+        }
         if (int n = ggml_cuda_try_fuse_gdn_prologue(cuda_ctx, cgraph, i)) {
             return n;
         }
@@ -2611,6 +2615,7 @@ void ggml_cuda_fusion_add_alloc_deps(ggml_backend_cuda_context * cuda_ctx, ggml_
     for (int i = 0; i < cgraph->n_nodes; ++i) {
         ggml_cuda_gather_ssm_conv_state(cgraph, i, params);
         ggml_cuda_gather_gdn_prologue(cgraph, i, params);
+        ggml_cuda_hc_norm_add_alloc_deps(cuda_ctx, cgraph, i, params);
     }
     for (int i = 0; i + 5 < cgraph->n_nodes; ++i) {
         if (cgraph->nodes[i]->op != GGML_OP_MUL_MAT_ID) {

@@ -181,9 +181,22 @@ static inline ggml_tensor * ggml_cuda_convert_scratch(const ggml_tensor * produc
     return scratch;
 }
 
+// LocalAI 0097: the fused norm of a hyper-connection mix, see localai-hc-norm.cuh. The RMS_NORM and MUL nodes
+// are skipped, so the normalised stream is never written; the MUL_MAT that reads it quantises it from the raw
+// stream and the DSV4_HC_PRE that reads it again recomputes it.
+struct ggml_cuda_hc_norm_state {
+    bool                pending = false; // the norm was skipped and its DSV4_HC_PRE has not run
+    bool                done_q  = false; // the MUL_MAT ran, the row scales are in mul->data
+    const ggml_tensor * mul     = nullptr;
+    const ggml_tensor * x       = nullptr;
+    const ggml_tensor * w       = nullptr;
+    float               eps     = 0.0f;
+};
+
 struct ggml_backend_cuda_context {
     int device;
     std::string name;
+    ggml_cuda_hc_norm_state hc_norm;
     cudaEvent_t copy_event = nullptr;
 
     cudaStream_t streams[GGML_CUDA_MAX_DEVICES][GGML_CUDA_MAX_STREAMS] = {};

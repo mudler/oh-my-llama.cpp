@@ -5,6 +5,7 @@
 #include "localai-patch-report.cuh"
 #include "localai-mmq-stream-k-order.cuh" // 0010
 #include "localai-mmvq-geom.cuh"         // 0026
+#include "localai-hc-norm.cuh"           // 0097
 #include "localai-li-small-tile.cuh"     // 0096
 #include "localai-fa-ncols2.cuh"      // 0012
 #include "localai-pdl-stage.cuh"      // 0014
@@ -141,6 +142,10 @@ const char * ggml_backend_cuda_localai_patch_report(void) {
             // 0096: the small-batch tile of the 4-head lightning indexer; the automatic choice runs it on GB10 and Thor.
             localai_report_switch(out, first, "localai_li_small_tile",
                 localai_li_small_tile_enabled(id) ? "on" : "off");
+
+            // 0097: the norm of the hyper-connection mix without the normalised stream; the automatic choice runs it on GB10 and Thor.
+            localai_report_switch(out, first, "localai_hc_norm",
+                !GGML_CUDA_CC_IS_NVIDIA(cc) ? "not_used" : localai_hc_norm_enabled(id) ? "on" : "off");
 
             // 0092: NVIDIA with MMA (Turing and newer), the same test as the fused write-back; on unless switched off.
             {

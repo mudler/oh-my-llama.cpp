@@ -50,9 +50,10 @@ static constexpr __host__ __device__ bool ggml_cuda_mmq_fusion_supported(const g
         type == GGML_TYPE_NVFP4 || localai_mmq_fused_iq_type(type); // LocalAI: IQ2 and IQ3 types, off by a host check in fusion.cu
 }
 
+// hc_norm (LocalAI 0097, localai-hc-norm.cuh): src1 is the skipped norm output of a hyper-connection mix, quantised from its input
 void ggml_cuda_mul_mat_q(
         ggml_backend_cuda_context & ctx, const ggml_tensor * src0, const ggml_tensor * src1, const ggml_tensor * ids, ggml_tensor * dst,
-        const ggml_cuda_mm_fusion_args_host * fusion = nullptr);
+        const ggml_cuda_mm_fusion_args_host * fusion = nullptr, const ggml_cuda_hc_norm_state * hc_norm = nullptr);
 
 bool ggml_cuda_should_use_mmq(enum ggml_type type, int cc, int64_t ne11, int64_t n_experts);
 
