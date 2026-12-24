@@ -1,4 +1,5 @@
 #include "llama-model-loader.h"
+#include "localai-stream.h" // LocalAI: streaming hints (patches/0061)
 
 #include "ggml-alloc.h"
 #include "ggml.h"
@@ -1617,8 +1618,12 @@ void llama_model_loader::init_mappings(bool prefetch, llama_mlocks * mlock_mmaps
 
             const size_t prefetch_size = prefetch && use_mmap ? -1 : 0;
 
+            llama_mmap::ranges map_ranges = lazy.for_file(idx); // LocalAI: plus the expert ranges when streaming (patches/0061)
+            if (localai_stream_active()) {
+                localai_stream_add_expert_ranges(weights_map, idx, map_ranges);
+            }
             std::unique_ptr<llama_mmap> mapping = std::make_unique<llama_mmap>(file.get(), prefetch_size, is_numa,
-                    lazy.for_file(idx));
+                    map_ranges);
             mmaps_used.emplace_back(mapping->size(), 0);
             if (mlock_mmaps) {
                 std::unique_ptr<llama_mlock> mlock_mmap(new llama_mlock());

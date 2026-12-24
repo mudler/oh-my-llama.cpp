@@ -9,6 +9,7 @@
 
 #include <cstdint>
 #include <string>
+#include <vector>
 
 struct localai_fit_report {
     bool        ran             = false; // fit_params was on and the fit ran
@@ -21,6 +22,19 @@ struct localai_fit_report {
     uint32_t    n_ctx_loaded    = 0;     // context size of the context that was created
     std::vector<float> tensor_split;     // tensor_split after the fit (layer counts when the fit placed layers)
     std::vector<std::pair<std::string, bool>> overrides; // tensor buffer type overrides after the fit: pattern, to host memory
+
+    // fit_stream (patches/0061, common/localai-fit-auto.cpp)
+    std::string fit_stream;               // off, auto or on; empty without 0061
+    int64_t     moe_cache_mib    = 0;     // MoE cache size in use
+    bool        moe_cache_auto   = false; // the MoE cache size was chosen by fit_stream
+    std::string load_mode;                // load mode after fit_stream
+    bool        repack           = true;  // weight repacking (extra buffer types)
+    bool        no_host          = false; // host weights bypass the pinned host buffer
+    int64_t     host_weights_mib = -1;    // weights + context + compute in host memory, -1 = not measured
+    int64_t     ram_avail_mib    = -1;    // RAM available to this process, -1 = unknown
+    bool        streaming        = false; // the host weights are read from the mapped file on demand
+    std::vector<std::string> reasons;     // why fit_stream changed what it changed
+    std::string refusal;                  // fit_stream off: why the load was refused (host weights do not fit in RAM)
 };
 
 // The reason of the last fit that gave up on this thread. fit.cpp sets it where

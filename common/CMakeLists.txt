@@ -71,6 +71,7 @@ add_library(${TARGET}
     chat.cpp
     chat.h
     common.cpp
+    localai-fit-auto.cpp # LocalAI: fit_stream (patches/0061)
     common.h
     console.cpp
     console.h

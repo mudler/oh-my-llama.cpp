@@ -527,6 +527,7 @@ struct common_params {
     // margin per device in bytes for fitting parameters to free memory:
     std::vector<size_t> fit_params_target = std::vector<size_t>(llama_max_devices(), 1024 * 1024*1024);
     localai_fit_report localai_fit; // LocalAI: what the fit decided, filled by common_fit_apply
+    int32_t localai_fit_stream = -1; // LocalAI: fit_stream 0 off, 1 auto, 2 on, -1 unset (patches/0061, localai-fit-auto.h)
 
     enum llama_split_mode split_mode = LLAMA_SPLIT_MODE_LAYER; // how to split the model across GPUs
     enum llama_load_mode  load_mode  = LLAMA_LOAD_MODE_AUTO; // how to load the model

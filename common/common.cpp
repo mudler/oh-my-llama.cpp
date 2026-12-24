@@ -4,6 +4,7 @@
 
 #include "build-info.h"
 #include "common.h"
+#include "localai-fit-auto.h" // LocalAI: fit_stream (patches/0061)
 
 #include "../src/llama-ext.h"
 
@@ -1770,6 +1771,7 @@ void common_fit_apply(common_params & params, llama_model_params & mparams, llam
         has_draft || spec_mtp ? &extra : nullptr,
         params.verbosity >= LOG_LEVEL_DEBUG ? GGML_LOG_LEVEL_DEBUG : GGML_LOG_LEVEL_ERROR);
     localai_fit_report_end(params.localai_fit, localai_fit_status, mparams, cparams, params.tensor_split, params.tensor_buft_overrides.data()); // LocalAI: record the fit
+    localai_fit_auto_apply(params, mparams, cparams); // LocalAI: fit_stream (patches/0061)
 }
 
 common_init_result::common_init_result(common_params & params, bool model_only) :
@@ -1780,6 +1782,10 @@ common_init_result::common_init_result(common_params & params, bool model_only) 
     auto cparams = common_context_params_to_llama(params);
 
     common_fit_apply(params, mparams, cparams);
+    if (!params.localai_fit.refusal.empty()) { // LocalAI: fit_stream off refuses a load that would read the disk (patches/0061)
+        COM_ERR("%s\n", params.localai_fit.refusal.c_str());
+        return;
+    }
 
     llama_model * model = common_model_load(params.model.get_paths(), mparams);
     if (model == NULL) {

@@ -34,6 +34,7 @@ set(LLAMA_CORE_SOURCES
     llama-memory-hybrid-idx.cpp
     llama-memory-recurrent.cpp
     llama-mmap.cpp
+    localai-stream.cpp # LocalAI: streaming hints (patches/0061)
     llama-model-loader.cpp
     llama-model-saver.cpp
     llama-model.cpp

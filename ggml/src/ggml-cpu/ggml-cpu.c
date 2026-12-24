@@ -50,6 +50,7 @@
 #ifdef GGML_USE_LLAMAFILE
 #include "llamafile/sgemm.h"
 #endif
+#include "localai-expert-readahead.h" // LocalAI: streamed experts (patches/0061)
 
 #ifdef GGML_USE_CPU_RISCV64_SPACEMIT
 #    include "spacemit/ime.h"
@@ -1850,6 +1851,7 @@ static void ggml_compute_forward_mul_mat_id(
                 matrix_row_counts[i02] += 1;
             }
         }
+        localai_expert_readahead(src0->data, src0->nb[2], matrix_row_counts, n_as); // LocalAI: streamed experts (patches/0061)
     }
 
     // reset current_chunk
