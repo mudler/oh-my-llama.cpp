@@ -13,6 +13,7 @@
 #include "localai-fa-ncols2.cuh"      // 0012
 #include "localai-pdl-stage.cuh"      // 0014
 #include "localai-expert-prefetch.cuh" // 0120
+#include "localai-moe-group-range.cuh" // 0121
 #include "localai-mmq-few-start.cuh"  // 0015
 #include "localai-mmq-group-policy.cuh" // 0106
 #include "localai-mmq-fused-iq.cuh"   // 0092
@@ -151,6 +152,10 @@ const char * ggml_backend_cuda_localai_patch_report(void) {
             // 0120: the prefetch of the expert rows; the automatic choice runs it on GB10 only.
             localai_report_switch(out, first, "localai_expert_pf",
                 !GGML_CUDA_CC_IS_NVIDIA(cc) ? "not_used" : localai_expert_pf_enabled(id) ? "on" : "off");
+
+            // 0121: the token range of few-row MMQ and the full-MMQ tile; the automatic choice runs it on Thor only.
+            localai_report_switch(out, first, "localai_moe_groups",
+                !GGML_CUDA_CC_IS_NVIDIA(cc) ? "not_used" : localai_moe_groups_enabled(cc) ? "on" : "off");
 
             // 0109: device policy. Each prefill also has to match the graph and layout.
             localai_report_switch(out, first, "localai_direct_pack",

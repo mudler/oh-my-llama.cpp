@@ -11,6 +11,7 @@
 #include "quantize.cuh"
 #include "vecdotq.cuh"
 #include "localai-mmq-few-start.cuh" // LocalAI: few-row MMQ start per GPU (0015)
+#include "localai-moe-group-range.cuh" // LocalAI: MUL_MAT_ID token range of few-row MMQ (0121)
 
 #include <type_traits>
 
@@ -1721,10 +1722,12 @@ bool ggml_cuda_should_use_mmq_few(const ggml_tensor * src0, const ggml_tensor * 
     const int  min_ncols = localai_mmq_few_start_min_ncols(src0->type, ids != nullptr, cc, // LocalAI: per-GPU start (0015)
         ggml_cuda_mmq_few_min_ncols(src0->type, cc, src0->ne[0], ids != nullptr, fp4)); // LocalAI
     // MXFP4: on Blackwell with 4-bit MMQ src1, native W4A4 MMQ is faster than 3 column groups (17-24 columns) of W4A8 few-row MMQ
-    const int  max_ncols = (!ids && src0->type == GGML_TYPE_MXFP4 && blackwell_mma_available(cc) &&
+    const int  max_ncols_mm = (!ids && src0->type == GGML_TYPE_MXFP4 && blackwell_mma_available(cc) &&
             ggml_cuda_mmq_prec_src1_supported(prec_requested) &&
             ggml_cuda_mmq_get_prec_src1(GGML_TYPE_MXFP4, prec_requested, cc) == GGML_PREC_Q4)
         ? 2*MMQ_FEW_NCOLS : MMQ_FEW_MAX_NCG*MMQ_FEW_NCOLS;
+    // LocalAI 0121: MUL_MAT_ID takes more tokens than the column groups of MUL_MAT
+    const int max_ncols = ids ? localai_moe_groups_few_max_tokens(cc, MMQ_FEW_MAX_NCG*MMQ_FEW_NCOLS) : max_ncols_mm;
     if (min_ncols == 0 || ncols < min_ncols || ncols > max_ncols) {
         return false;
     }
