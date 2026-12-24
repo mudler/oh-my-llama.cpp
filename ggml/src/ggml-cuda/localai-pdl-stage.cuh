@@ -29,6 +29,18 @@ static int localai_pdl_stage_mode() {
     return mode;
 }
 
+// Host: the most columns of dst (tokens of a step) of a matmul that still stages its weights. With more tokens in a
+// step the matmul reads each weight row for several columns, so a prefetch of the row only adds requests: 8 streams
+// of plain decoding on Jetson Thor lost 1.2% with it and 4 streams were unchanged (0153).
+// LLAMA_LOCALAI_PDL_STAGE_MAX_COLS, read once: 4 by default, 0 = no limit.
+static bool localai_pdl_stage_cols(const int64_t ncols_dst) {
+    static const int max_cols = [] {
+        const char * env = getenv("LLAMA_LOCALAI_PDL_STAGE_MAX_COLS");
+        return env ? atoi(env) : 4;
+    }();
+    return max_cols <= 0 || ncols_dst <= max_cols;
+}
+
 // Host: whether the data of t can be read before the wait for the previous kernel.
 // Only weights qualify: a kernel of the graph may still write any other buffer, for example a KV cache.
 static bool localai_pdl_stage_tensor(const ggml_tensor * t) {

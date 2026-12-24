@@ -1791,8 +1791,9 @@ void ggml_cuda_mul_mat_vec_q(
     }
 
     // LocalAI: weights the kernel may read before the PDL wait (0014)
-    fusion_local.localai_pdl_stage = (localai_pdl_stage_tensor(src0) ? LOCALAI_PDL_STAGE_X : 0) |
-        (fusion && fusion->gate && localai_pdl_stage_tensor(fusion->gate) ? LOCALAI_PDL_STAGE_GATE : 0) |
+    const bool pdl_cols_ok = localai_pdl_stage_cols(ids ? ne2 : ne1); // LocalAI: (0153)
+    fusion_local.localai_pdl_stage = (pdl_cols_ok && localai_pdl_stage_tensor(src0) ? LOCALAI_PDL_STAGE_X : 0) |
+        (pdl_cols_ok && fusion && fusion->gate && localai_pdl_stage_tensor(fusion->gate) ? LOCALAI_PDL_STAGE_GATE : 0) |
         localai_expert_pf_bits(ids != nullptr, ggml_cuda_get_device()); // LocalAI: with the L2 prefetch of the expert rows (0120)
 
     const int64_t ne10_padded = GGML_PAD(ne10, MATRIX_ROW_PADDING);
