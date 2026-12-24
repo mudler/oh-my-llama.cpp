@@ -9,8 +9,17 @@
 #include <cinttypes>
 #include <climits>
 #include <cstdarg>
+#include <cstdint>
+#include <cstdlib>
 #include <cstring>
 #include <vector>
+
+#if defined(__linux__)
+#include <sys/mman.h>
+#include <unistd.h>
+#include <mutex>
+#include <unordered_map>
+#endif
 
 struct llama_logger_state {
     ggml_log_callback log_callback = llama_log_callback_default;
@@ -19,12 +28,82 @@ struct llama_logger_state {
 
 static llama_logger_state g_logger_state;
 
+#if defined(__linux__)
+// LocalAI 0118: a read-ahead hint only helps for a page that is not in memory. Each hint is a system call per row, and a
+// table of per-layer rows takes dozens of them for every token (about 0.2 ms of a decode step that lasts 5 ms, before the
+// first kernel can start). When the pages of the table are in memory, the hints are skipped. The residency is measured with
+// mincore() over the whole table on the first call and again every 8192 calls (one call is one ubatch, so one token when
+// decoding). A check costs about 14 ms per GiB of table. A table that is less than 99.9% resident keeps its hints.
+// LLAMA_LOCALAI_SKIP_PREFETCH=0 always issues the hints (read once).
+static bool llama_table_resident(const ggml_tensor * tensor) {
+    static const bool enabled = [] {
+        const char * e = getenv("LLAMA_LOCALAI_SKIP_PREFETCH");
+        return e == nullptr || atoi(e) != 0;
+    }();
+    if (!enabled) {
+        return false;
+    }
+
+    constexpr int64_t recheck = 8192;
+    struct state {
+        size_t  nbytes   = 0;
+        int64_t left     = 0;
+        bool    resident = false;
+    };
+    static std::mutex                              mutex;
+    static std::unordered_map<const void *, state> states;
+
+    const size_t nbytes = ggml_nbytes(tensor);
+
+    std::lock_guard<std::mutex> lock(mutex);
+    if (states.size() > 16) {
+        states.clear(); // a model that was freed leaves its entry behind: a few tables per model, so this stays small
+    }
+    auto & st = states[tensor->data];
+    if (st.nbytes != nbytes) {
+        st = state{}; // another tensor at the address of a freed one
+        st.nbytes = nbytes;
+    }
+    if (st.left > 0) {
+        --st.left;
+        return st.resident;
+    }
+    st.left     = recheck;
+    st.resident = false;
+
+    const long page_size = sysconf(_SC_PAGESIZE);
+    if (page_size <= 0) {
+        return false;
+    }
+    const uintptr_t page  = (uintptr_t) page_size;
+    const uintptr_t begin = (uintptr_t) tensor->data / page * page;
+    const uintptr_t end   = ((uintptr_t) tensor->data + nbytes + page - 1) / page * page;
+    const size_t    n     = (end - begin) / page;
+    std::vector<unsigned char> vec(n);
+    if (n == 0 || mincore((void *) begin, end - begin, vec.data()) != 0) {
+        return false;
+    }
+    size_t in_memory = 0;
+    for (const unsigned char v : vec) {
+        in_memory += v & 1;
+    }
+    st.resident = in_memory >= n - n/1000;
+    return st.resident;
+}
+#endif
+
 void llama_prefetch_rows(const ggml_tensor * tensor, const int32_t * rows, size_t n_rows) {
     if (!tensor || !tensor->data || !tensor->buffer || !ggml_backend_buffer_is_host(tensor->buffer) || n_rows == 0) {
         return;
     }
 
     GGML_ASSERT(ggml_is_matrix(tensor));
+
+#if defined(__linux__)
+    if (llama_table_resident(tensor)) {
+        return;
+    }
+#endif
 
     const size_t row_bytes = ggml_row_size(tensor->type, tensor->ne[0]);
     const auto * base = (const char *) tensor->data;
