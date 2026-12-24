@@ -177,7 +177,17 @@ private:
     std::mutex mutex_results;
     std::condition_variable condition_results;
 
+    // LocalAI: result_batch (patch 0250), the results sent between hold() and release(), in the order of send()
+    bool hold_active = false;
+    std::vector<server_task_result_ptr> held;
+
 public:
+    // LocalAI: result_batch (patch 0250). After hold(), send() keeps each result instead of waking the readers.
+    // release() hands the kept results to the readers in the order they were sent, with one lock and one wake-up,
+    // and ends the hold. A release() without results is free. Both are called by the thread of update_slots().
+    void hold();
+    void release();
+
     // add the id_task to the list of tasks waiting for response
     void add_waiting_task_id(int id_task);
 

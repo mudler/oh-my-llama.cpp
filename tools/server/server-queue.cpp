@@ -435,6 +435,12 @@ void server_response::remove_waiting_task_id(int id_task) {
             return res->id == id_task;
         }),
         queue_results.end());
+    // LocalAI: result_batch, the results that wait for release() too
+    held.erase(
+        std::remove_if(held.begin(), held.end(), [id_task](const server_task_result_ptr & res) {
+            return res->id == id_task;
+        }),
+        held.end());
 }
 
 void server_response::remove_waiting_task_ids(const std::unordered_set<int> & id_tasks) {
@@ -517,6 +523,10 @@ void server_response::send(server_task_result_ptr && result) {
     std::unique_lock<std::mutex> lock(mutex_results);
     for (const auto & id_task : waiting_task_ids) {
         if (result->id == id_task) {
+            if (hold_active) { // LocalAI: result_batch
+                held.emplace_back(std::move(result));
+                return;
+            }
             RES_DBG("task id = %d pushed to result queue\n", result->id);
 
             queue_results.emplace_back(std::move(result));
@@ -524,6 +534,31 @@ void server_response::send(server_task_result_ptr && result) {
             return;
         }
     }
+}
+
+// LocalAI: result_batch (patch 0250)
+void server_response::hold() {
+    std::unique_lock<std::mutex> lock(mutex_results);
+    hold_active = true;
+}
+
+void server_response::release() {
+    {
+        std::unique_lock<std::mutex> lock(mutex_results);
+        hold_active = false;
+        if (held.empty()) {
+            return;
+        }
+        for (auto & result : held) {
+            // a reader that left since the send takes no result, as in send()
+            if (waiting_task_ids.find(result->id) != waiting_task_ids.end()) {
+                queue_results.emplace_back(std::move(result));
+            }
+        }
+        held.clear();
+    }
+    // the readers take the lock when they wake: notify them once it is free
+    condition_results.notify_all();
 }
 
 void server_response::broadcast(server_task_result_ptr && result) {
@@ -539,6 +574,14 @@ void server_response::broadcast(server_task_result_ptr && result) {
 
 void server_response::terminate() {
     std::unique_lock<std::mutex> lock(mutex_results);
+    // LocalAI: result_batch, a reader gets the pending results first
+    for (auto & result : held) {
+        if (waiting_task_ids.find(result->id) != waiting_task_ids.end()) {
+            queue_results.emplace_back(std::move(result));
+        }
+    }
+    held.clear();
+    hold_active = false;
     running = false;
     condition_results.notify_all();
 }

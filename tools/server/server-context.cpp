@@ -291,6 +291,33 @@ struct server_batch {
     }
 };
 
+// LocalAI: result_batch (patch 0250). The results that one decode step makes (a token of each request, a final
+// result) reach the readers together, after the step has made all of them: one lock and one wake-up, not one of each
+// per request. Each wake-up starts every reader, and the readers then take the lock that the next send needs.
+// LLAMA_LOCALAI_RESULT_BATCH=0 sends each result at once, as upstream does.
+static bool localai_result_batch_on() {
+    static const bool on = [] {
+        const char * v = std::getenv("LLAMA_LOCALAI_RESULT_BATCH");
+        return !(v && v[0] == '0' && v[1] == '\0');
+    }();
+    return on;
+}
+
+// ends the hold of the results when the scope ends, also when it ends with an exception
+struct localai_result_hold {
+    server_response * q;
+    explicit localai_result_hold(server_response * q_) : q(q_) {
+        if (q) {
+            q->hold();
+        }
+    }
+    ~localai_result_hold() {
+        if (q) {
+            q->release();
+        }
+    }
+};
+
 // LocalAI: idle_save. LLAMA_LOCALAI_IDLE_SAVE=0 keeps the upstream order (a slot is saved when the next task takes it).
 static bool localai_idle_save_on() {
     static const bool on = [] {
@@ -5054,6 +5081,7 @@ private:
             try {
                 scoped_timer t(t_post_decode, n_post_decode);
                 hostprof::scope hp_post(hostprof::ST_POST); // LocalAI: hostprof
+                localai_result_hold hold(localai_result_batch_on() ? &queue_results : nullptr); // LocalAI: result_batch
                 post_decode(n_tokens, off, greedy);
             } catch (const std::exception & e) {
                 SRV_ERR("post_decode() failed: %s\n", e.what());
