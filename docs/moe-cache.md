@@ -7,8 +7,11 @@ The experts can also be in a CPU buffer that is not host memory, for example a b
 | Argument | |
 |---|---|
 | `--moe-cache-mib N` | cache size in MiB, split among the GPUs like the layers (default: 0, disabled) |
+| `--moe-cache-host-mib N` | RAM cache size in MiB for experts read from the GGUF files (default: 0, disabled) |
 | `--moe-cache-cpu-share F` | share of the cache misses computed on the CPU from the host experts instead of uploaded, once the cache is full (default: 0) |
 | `--moe-cache-fit` | pick the arguments that are not given, see [Picking the arguments](#picking-the-arguments) |
+
+`--moe-cache-host-mib` adds a RAM cache between the GGUF files and the device cache. Use it with `--moe-cache-mib`. Experts placed in host memory by `-cmoe`, `-ncmoe`, `-ot` or `--fit` become file-backed. The original weights are used for large batches, CPU and partially offloaded layers, CPU share, and steps that do not fit in the RAM cache. The lookup within the graph and the compute buffer as a cache (see below) are not used for these layers, because they would read the experts from the mapped files without the RAM cache.
 
 With the CUDA backend and host experts that are loaded into pinned memory (`-lm none`, `-lm mlock`, `-lm dio`), batches of up to 8 tokens look up the cache and copy the missing experts on the device, within the graph, without a round trip to the host per layer. With a CPU share, the device picks the misses left to the CPU and passes them to the host from within the graph; the CPU computes them while the device computes the other experts. This needs all the cached layers on one device and threads (`-t`, `-tb`) that leave at least 2 CPUs free. When other programs use all the CPUs it is much slower than the lookup on the host. This is not used with mmap'd experts, also when they are pinned in place; `LLAMA_MOE_CACHE_IN_GRAPH=0` turns it off.
 
@@ -24,7 +27,7 @@ So when the unpinned mmap'd host experts are more than 1.2 times the available m
 |---|---|---|
 | Linux | `O_DIRECT` | pinned, 64 MiB per GPU |
 | Windows | unbuffered overlapped reads | pinned, 64 MiB per GPU |
-| iOS | `F_NOCACHE` | CPU buffer (unified memory), 64 MiB per GPU |
+| macOS and iOS | `F_NOCACHE` | CPU buffer (unified memory), 64 MiB per GPU |
 
 8 threads read the experts into a ring of slots, and each slot is uploaded as soon as its read is done, so the reads overlap the uploads. This applies to the cache misses and to the experts uploaded for large batches (prompt processing), and only to unpinned experts that are mmap'd (experts pinned in place upload directly from RAM).
 
@@ -32,6 +35,8 @@ Closer to the limit, the page cache still holds most of the experts used in deco
 
 - `LLAMA_MOE_CACHE_DIRECT_IO=0` keeps the reads through mmap
 - `LLAMA_MOE_CACHE_DIRECT_IO=1` uses direct I/O for the unpinned experts whatever the model size
+
+On macOS automatic selection is not available; set `LLAMA_MOE_CACHE_DIRECT_IO=1` to use uncached reads.
 
 ## Picking the arguments
 
